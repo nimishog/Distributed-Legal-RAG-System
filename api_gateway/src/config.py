@@ -61,6 +61,12 @@ class Settings(BaseSettings):
         default="sentence-transformers/all-MiniLM-L6-v2",
         alias="EMBEDDING_MODEL"
     )
+    # cpu | cuda (cuda needs the GPU image, api_gateway/Dockerfile.gpu).
+    embedding_device: str = Field(default="cpu", alias="EMBEDDING_DEVICE")
+    # Micro-batch concurrent query embeddings (see services/embedding_batcher.py).
+    embedding_batching: str = Field(default="off", alias="EMBEDDING_BATCHING")  # on | off
+    embedding_max_batch: int = Field(default=32, alias="EMBEDDING_MAX_BATCH")
+    embedding_max_wait_ms: float = Field(default=2.0, alias="EMBEDDING_MAX_WAIT_MS")
 
     # Max concurrent /api/ask requests doing embed+search+LLM per worker.
     rate_limit_concurrent: int = Field(default=64, alias="RATE_LIMIT_CONCURRENT")

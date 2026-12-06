@@ -1,0 +1,6 @@
+# GPU embedding stack for api_gateway/Dockerfile.gpu (replaces fastembed).
+# fastembed-gpu 0.4.2 requires onnxruntime-gpu >=1.17,<1.20; 1.19.2 is built
+# for CUDA 12 + cuDNN 9, matching nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+# (CUDA 12.4.1, cuDNN 9.1).
+fastembed-gpu==0.4.2
+onnxruntime-gpu==1.19.2

@@ -9,6 +9,11 @@ It uses fastembed's ONNX build of sentence-transformers/all-MiniLM-L6-v2
 CUDA wheels, and a much faster Lambda cold start. Model files are baked into
 the container images (see FASTEMBED_CACHE_PATH) so nothing is downloaded at
 runtime.
+
+EMBEDDING_DEVICE=cuda runs the same ONNX model on an NVIDIA GPU through
+ONNX Runtime's CUDA execution provider (requires the fastembed-gpu /
+onnxruntime-gpu packages, as installed by api_gateway/Dockerfile.gpu). The
+vectors are the same model's, so a GPU gateway can query a CPU-built corpus.
 """
 
 from __future__ import annotations
@@ -31,6 +36,30 @@ def _normalise(vectors: np.ndarray) -> np.ndarray:
     return vectors / norms
 
 
+CUDA_PROVIDER = "CUDAExecutionProvider"
+
+
+def resolve_providers(device: str, available: Sequence[str]) -> Optional[List[str]]:
+    """ONNX Runtime execution providers for EMBEDDING_DEVICE.
+
+    "cpu" -> None (fastembed default). "cuda" -> CUDA first, CPU fallback for
+    ops CUDA does not implement. Raises if CUDA was requested but the runtime
+    cannot provide it: a benchmark must never silently run on the CPU.
+    """
+    device = (device or "cpu").lower()
+    if device == "cpu":
+        return None
+    if device == "cuda":
+        if CUDA_PROVIDER not in available:
+            raise RuntimeError(
+                "EMBEDDING_DEVICE=cuda but ONNX Runtime has no CUDAExecutionProvider "
+                f"(available: {list(available)}). Use the GPU image (api_gateway/Dockerfile.gpu) "
+                "and run the container with GPU access (NVIDIA Container Toolkit)."
+            )
+        return [CUDA_PROVIDER, "CPUExecutionProvider"]
+    raise ValueError(f"Unknown EMBEDDING_DEVICE={device!r} (expected 'cpu' or 'cuda')")
+
+
 class Embedder:
     """Thin wrapper around fastembed.TextEmbedding returning unit vectors."""
 
@@ -39,14 +68,20 @@ class Embedder:
         model_name: Optional[str] = None,
         cache_dir: Optional[str] = None,
         threads: Optional[int] = None,
+        device: Optional[str] = None,
     ) -> None:
         from fastembed import TextEmbedding  # imported lazily: heavy
+        import onnxruntime
 
         self.model_name = model_name or os.getenv("EMBEDDING_MODEL", DEFAULT_MODEL)
         cache_dir = cache_dir or os.getenv("FASTEMBED_CACHE_PATH")
         if threads is None and os.getenv("EMBEDDING_THREADS"):
             threads = int(os.environ["EMBEDDING_THREADS"])
-        self._model = TextEmbedding(model_name=self.model_name, cache_dir=cache_dir, threads=threads)
+        self.device = (device or os.getenv("EMBEDDING_DEVICE", "cpu")).lower()
+        providers = resolve_providers(self.device, onnxruntime.get_available_providers())
+        self._model = TextEmbedding(
+            model_name=self.model_name, cache_dir=cache_dir, threads=threads, providers=providers
+        )
 
     @property
     def dim(self) -> int:

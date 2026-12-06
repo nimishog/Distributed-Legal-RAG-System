@@ -1,0 +1,45 @@
+# GPU variant of the API gateway: query embeddings on an NVIDIA GPU through
+# ONNX Runtime's CUDA execution provider, with dynamic micro-batching.
+# Build context: repository root.
+#   docker build -f api_gateway/Dockerfile.gpu -t legal-rag-api:gpu .
+# Run with GPU access (NVIDIA driver + NVIDIA Container Toolkit), e.g. via
+#   docker-compose -f docker-compose.local.yml -f docker-compose.bench.yml -f docker-compose.gpu.yml up -d
+#
+# Base image: CUDA 12.4.1 + cuDNN 9.1 runtime -- what onnxruntime-gpu 1.19.2
+# links against. Ubuntu 22.04 ships Python 3.10.
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    FASTEMBED_CACHE_PATH=/opt/models \
+    HF_HUB_OFFLINE=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/python3 /usr/local/bin/python
+
+WORKDIR /app
+
+COPY api_gateway/requirements.txt api_gateway/requirements-gpu.txt ./
+# Everything except the CPU fastembed (which pulls the CPU onnxruntime), then
+# the GPU packages, so only onnxruntime-gpu ends up installed.
+RUN grep -v '^fastembed' requirements.txt > requirements-cpu-free.txt \
+    && pip3 install --no-cache-dir -r requirements-cpu-free.txt -r requirements-gpu.txt \
+    && python3 -c "import onnxruntime as ort; assert 'CUDAExecutionProvider' in ort.get_available_providers(), ort.get_available_providers()"
+
+COPY rag_common/ ./rag_common/
+# Download the model on CPU at build time (no GPU during docker build).
+RUN HF_HUB_OFFLINE=0 EMBEDDING_DEVICE=cpu python3 -m rag_common.download_model
+
+COPY api_gateway/src/ ./src/
+
+ENV EMBEDDING_DEVICE=cuda \
+    EMBEDDING_BATCHING=on
+
+EXPOSE 8000
+
+CMD ["sh", "-c", "exec uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1} --no-access-log"]

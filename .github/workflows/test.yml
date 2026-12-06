@@ -92,6 +92,9 @@ jobs:
       - name: Run retrieval benchmark tests
         run: python -m pytest eval/tests -v
 
+      - name: Run load-benchmark report tests
+        run: python -m pytest scripts/tests -v
+
   infra:
     name: Lint CloudFormation
     runs-on: ubuntu-22.04

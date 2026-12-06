@@ -1,0 +1,41 @@
+# ==========================================
+# GPU embedding override (NVIDIA). Layer it on top of the benchmark override:
+#   docker-compose -f docker-compose.local.yml -f docker-compose.bench.yml -f docker-compose.gpu.yml up -d --build
+#   (or: make bench-up GPU=1)
+#
+# Requirements on the host: NVIDIA driver (nvidia-smi works) and the NVIDIA
+# Container Toolkit (docker run --gpus all ... works).
+#
+# The gateway runs api_gateway/Dockerfile.gpu: ONNX Runtime CUDA provider plus
+# dynamic micro-batching, so concurrent questions are embedded together on the
+# GPU. If CUDA is unavailable the gateway refuses to start rather than
+# silently benchmarking on the CPU (see rag_common/embedding.py).
+# ==========================================
+
+services:
+  api_gateway:
+    build:
+      context: .
+      dockerfile: api_gateway/Dockerfile.gpu
+    image: legal-rag-api:gpu
+    environment:
+      - EMBEDDING_DEVICE=cuda
+      - EMBEDDING_BATCHING=on
+      - EMBEDDING_MAX_BATCH=64
+      - EMBEDDING_MAX_WAIT_MS=2
+      # Each worker holds its own CUDA context (~0.3-0.5 GB of GPU memory);
+      # 8 workers fit comfortably in 8 GB.
+      - UVICORN_WORKERS=${BENCH_API_WORKERS:-8}
+    deploy:
+      resources:
+        limits:
+          # CUDA/cuDNN libraries add ~1 GB RSS per worker process.
+          memory: 16G
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      # Loading CUDA in every worker takes longer than the CPU image.
+      start_period: 180s

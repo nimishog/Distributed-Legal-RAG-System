@@ -95,15 +95,15 @@ services:
     entrypoint: ["/app/build/database_server"]
     environment:
       DB_HOST: postgres_0
-      DB_PORT: 5432
+      DB_PORT: "5432"
       DB_NAME: legal_rag
       DB_USER: rag_user
       DB_PASSWORD: localdev
-      DB_SHARD_ID: 0
-      SERVER_PORT: 8081
-      DB_WORKER_THREADS: 64
-      DB_POOL_SIZE: 16
-      DB_MAX_QUEUE: 1000
+      DB_SHARD_ID: "0"
+      SERVER_PORT: "8081"
+      DB_WORKER_THREADS: "64"
+      DB_POOL_SIZE: "16"
+      DB_MAX_QUEUE: "1000"
     ports:
       - "8081:8081"
     depends_on:
@@ -123,15 +123,15 @@ services:
     entrypoint: ["/app/build/database_server"]
     environment:
       DB_HOST: postgres_1
-      DB_PORT: 5432
+      DB_PORT: "5432"
       DB_NAME: legal_rag
       DB_USER: rag_user
       DB_PASSWORD: localdev
-      DB_SHARD_ID: 1
-      SERVER_PORT: 8081
-      DB_WORKER_THREADS: 64
-      DB_POOL_SIZE: 16
-      DB_MAX_QUEUE: 1000
+      DB_SHARD_ID: "1"
+      SERVER_PORT: "8081"
+      DB_WORKER_THREADS: "64"
+      DB_POOL_SIZE: "16"
+      DB_MAX_QUEUE: "1000"
     ports:
       - "8082:8081"
     depends_on:
@@ -151,15 +151,15 @@ services:
     entrypoint: ["/app/build/database_server"]
     environment:
       DB_HOST: postgres_2
-      DB_PORT: 5432
+      DB_PORT: "5432"
       DB_NAME: legal_rag
       DB_USER: rag_user
       DB_PASSWORD: localdev
-      DB_SHARD_ID: 2
-      SERVER_PORT: 8081
-      DB_WORKER_THREADS: 64
-      DB_POOL_SIZE: 16
-      DB_MAX_QUEUE: 1000
+      DB_SHARD_ID: "2"
+      SERVER_PORT: "8081"
+      DB_WORKER_THREADS: "64"
+      DB_POOL_SIZE: "16"
+      DB_MAX_QUEUE: "1000"
     ports:
       - "8083:8081"
     depends_on:

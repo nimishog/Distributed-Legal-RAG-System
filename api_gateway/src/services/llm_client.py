@@ -4,7 +4,10 @@ from typing import List, Optional
 from dataclasses import dataclass
 
 from openai import AsyncOpenAI, APIConnectionError, APITimeoutError, InternalServerError
+import asyncio
+
 from ..config import get_settings
+from .embedding_batcher import EmbeddingBatcher
 from ..schemas.models import Citation, SearchResult
 from ..utils.retry import async_retry_with_backoff, get_circuit_breaker
 
@@ -42,6 +45,7 @@ class LLMClient:
         self._embedding_model = None
         self.llm_mode = (self.settings.llm_mode or "openai").lower()
         self.llm_ready = False
+        self._batcher: Optional[EmbeddingBatcher] = None
 
     def _resolve_api_key(self) -> str:
         key = self.settings.openai_api_key or ""
@@ -95,8 +99,14 @@ class LLMClient:
             # corpus vectors come from the identical model and runtime.
             from rag_common.embedding import Embedder
 
-            logger.info(f"Loading embedding model: {self.settings.embedding_model}")
-            self._embedding_model = Embedder(model_name=self.settings.embedding_model)
+            logger.info(
+                f"Loading embedding model: {self.settings.embedding_model} "
+                f"(device={self.settings.embedding_device})"
+            )
+            self._embedding_model = Embedder(
+                model_name=self.settings.embedding_model,
+                device=self.settings.embedding_device,
+            )
         # Embedding model loaded => health can report ready (independent of LLM mode).
         if self._embedding_model is not None:
             if self.llm_mode == "mock":
@@ -107,6 +117,32 @@ class LLMClient:
         if not text or not text.strip():
             raise ValueError("Cannot embed an empty question")
         return self._load_embedding_model().embed_query(text)
+
+    def _embed_many(self, texts):
+        return self._load_embedding_model().embed(texts)
+
+    @property
+    def batching_enabled(self) -> bool:
+        return self.settings.embedding_batching.lower() == "on"
+
+    async def embed_query_async(self, text: str):
+        """Embed one question; micro-batched with concurrent ones when enabled."""
+        if not text or not text.strip():
+            raise ValueError("Cannot embed an empty question")
+        if not self.batching_enabled:
+            return await asyncio.to_thread(self.embed_query, text)
+        if self._batcher is None:
+            self._batcher = EmbeddingBatcher(
+                self._embed_many,
+                max_batch=self.settings.embedding_max_batch,
+                max_wait_ms=self.settings.embedding_max_wait_ms,
+            )
+        return await self._batcher.embed(text)
+
+    @property
+    def embedding_device(self) -> str:
+        model = self._embedding_model
+        return getattr(model, "device", self.settings.embedding_device) if model is not None else "not loaded"
 
     def _build_context(self, results: List[SearchResult]) -> str:
         if not results:
@@ -232,5 +268,7 @@ class LLMClient:
         )
 
     async def close(self):
+        if self._batcher is not None:
+            await self._batcher.close()
         if self.client:
             await self.client.close()

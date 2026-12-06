@@ -63,10 +63,12 @@ async def lifespan(app: FastAPI):
     get_answer_cache()
 
     logger.info(
-        "Startup complete: search_backend=%s embedding_loaded=%s llm_mode=%s "
-        "concurrency=%d queue_timeout=%.1fs corpus_version=%s",
+        "Startup complete: search_backend=%s embedding_loaded=%s embedding_device=%s "
+        "embedding_batching=%s llm_mode=%s concurrency=%d queue_timeout=%.1fs corpus_version=%s",
         settings.search_backend,
         llm_client._embedding_model is not None,
+        llm_client.embedding_device,
+        settings.embedding_batching,
         settings.llm_mode,
         settings.rate_limit_concurrent,
         settings.queue_timeout_seconds,
@@ -118,7 +120,11 @@ async def ready(llm_client: LLMClient = Depends(get_llm_client)):
     """
     if llm_client._embedding_model is None:
         return JSONResponse(status_code=503, content={"ready": False})
-    return {"ready": True}
+    return {
+        "ready": True,
+        "embedding_device": llm_client.embedding_device,
+        "embedding_batching": llm_client.batching_enabled,
+    }
 
 
 @app.get("/health", response_model=HealthResponse)

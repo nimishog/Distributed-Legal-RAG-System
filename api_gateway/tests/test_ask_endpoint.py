@@ -97,7 +97,7 @@ class TestHealthEndpoint:
     async def test_ready(self, async_client):
         response = await async_client.get("/ready")
         assert response.status_code == 200
-        assert response.json() == {"ready": True}
+        assert response.json() == {"ready": True, "embedding_device": "cpu", "embedding_batching": False}
 
     @pytest.mark.asyncio
     async def test_health_check(self, async_client):

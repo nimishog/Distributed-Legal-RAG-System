@@ -5,7 +5,7 @@
 
 .PHONY: help build up down logs test test-cpp test-py test-frontend ingest health prometheus grafana deploy-local clean prune \
         shards build-serverless serverless-up serverless-health sam-validate deploy-loadtest load-test-10k eval \
-        aws-quota aws-quota-request
+        aws-quota aws-quota-request bench-up bench-down bench-local bench-ingest
 
 # Default target
 help:
@@ -45,6 +45,10 @@ help:
 	@echo ""
 	@echo "Benchmarks:"
 	@echo "  make eval              - Retrieval quality (recall@k, MRR) on legal-rag-bench; URL=<gateway> (default local)"
+	@echo "  make bench-up          - Start the benchmark stack (CPU-pinned, cache off, mock LLM); GPU=1 for GPU embeddings"
+	@echo "  make bench-ingest      - Ingest the full corpus into the running benchmark stack"
+	@echo "  make bench-local       - Stepped capacity test with k6 on its own CPUs (BENCH_STEPS, ENDPOINT, ...)"
+	@echo "  make bench-down        - Stop the benchmark stack"
 	@echo ""
 	@echo "Load Testing (run from a dedicated load generator, not the host running the stack):"
 	@echo "  make load-test      - k6 smoke test against the local stack"
@@ -117,6 +121,7 @@ test-py:
 	@cd data_ingestion && python3 -m pytest tests/ -v
 	@cd api_gateway && python3 -m pytest tests/ -v
 	@python3 -m pytest eval/tests -v
+	@python3 -m pytest scripts/tests -v
 
 test-frontend:
 	@echo "Running Frontend tests..."
@@ -157,6 +162,25 @@ load-test-10k:
 # ==========================================
 # Benchmarks
 # ==========================================
+
+# Benchmark stack: base + CPU pinning/sizing for a 16-thread host, optionally
+# + GPU embeddings (needs the NVIDIA driver and Container Toolkit).
+BENCH_COMPOSE := -f $(COMPOSE_FILE) -f docker-compose.bench.yml $(if $(GPU),-f docker-compose.gpu.yml)
+
+bench-up:
+	$(DOCKER_COMPOSE) $(BENCH_COMPOSE) up -d --build --remove-orphans
+	@echo "Benchmark stack starting$(if $(GPU), (GPU embeddings),). Then: make bench-ingest (once), make bench-local"
+
+# Ingest into the running benchmark stack without recreating its services
+# (plain `make ingest` would apply the base compose file's settings).
+bench-ingest:
+	$(DOCKER_COMPOSE) $(BENCH_COMPOSE) --profile ingest run --build --rm --no-deps ingestion
+
+bench-down:
+	$(DOCKER_COMPOSE) $(BENCH_COMPOSE) down --remove-orphans
+
+bench-local:
+	./scripts/bench-local.sh
 
 # Retrieval quality on the 100 legal-rag-bench questions (needs the full
 # corpus ingested). Results are saved under eval/results/.

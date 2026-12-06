@@ -140,7 +140,7 @@ async def ask_question(
         with start_span("embed_query") as span:
             add_span_attributes({"question.length": len(ask_request.question)})
             embed_start = time.perf_counter()
-            query_embedding = await asyncio.to_thread(llm_client.embed_query, ask_request.question)
+            query_embedding = await llm_client.embed_query_async(ask_request.question)
             if span:
                 span.set_attribute("embed.latency_ms", (time.perf_counter() - embed_start) * 1000)
 
@@ -284,7 +284,7 @@ async def search(
 
     try:
         embed_start = time.perf_counter()
-        embedding = await asyncio.to_thread(llm_client.embed_query, search_request.question)
+        embedding = await llm_client.embed_query_async(search_request.question)
         embed_latency = (time.perf_counter() - embed_start) * 1000
 
         search_start = time.perf_counter()

@@ -220,6 +220,8 @@ function buildThresholds() {
     'http_req_duration{phase:ramp}': [reportOnly],
     'errors{phase:ramp}': ['rate<1'],
     'throttled{phase:ramp}': ['rate<1'],
+    // Report-only: steady-phase request count -> achieved req/s.
+    'http_reqs{phase:steady}': ['count>=0'],
   };
 }
 
@@ -361,7 +363,7 @@ export function teardown(data) {
 export function handleSummary(data) {
   const summary = {
     'stdout': textSummary(data, { indent: ' ', enableColors: true }),
-    'summary.json': JSON.stringify(data, null, 2),
+    [__ENV.SUMMARY_PATH || 'summary.json']: JSON.stringify(data, null, 2),
   };
   return summary;
 }

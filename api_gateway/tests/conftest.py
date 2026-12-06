@@ -54,6 +54,9 @@ def mock_llm_client():
     client = AsyncMock(spec=LLMClient)
     client._embedding_model = MagicMock()
     client.embed_query = MagicMock(return_value=[0.1] * 384)
+    client.embed_query_async = AsyncMock(return_value=[0.1] * 384)
+    client.embedding_device = "cpu"
+    client.batching_enabled = False
     client.generate_answer = AsyncMock(
         return_value=LLMResponse(
             answer="Based on the context, the statute of limitations for breach of contract in California is 4 years [1].",

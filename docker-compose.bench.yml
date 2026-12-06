@@ -1,0 +1,89 @@
+# ==========================================
+# Local benchmark override for a 16-thread host (e.g. Ryzen 7 7840HS, 32 GB).
+#   docker-compose -f docker-compose.local.yml -f docker-compose.bench.yml up -d --build
+#   (or: make bench-up; add GPU=1 for the GPU embedding variant)
+#
+# - Pins the whole stack to threads ${STACK_CPUS:-0-11}; the k6 load generator
+#   is pinned to the remaining threads (K6_CPUS, default 12-15) by
+#   scripts/bench-local.sh, so the generator does not steal CPU from the system
+#   it measures.
+# - Mock LLM, answer cache off: measures embedding + sharded search, not
+#   OpenAI and not cache hits.
+# - Connections never exceed threads at any hop (each C++ server dedicates
+#   one thread per open connection):
+#     api 10 workers x ROUTER_POOL_SIZE 24 = 240  <  router ROUTER_WORKER_THREADS 320
+#     router ROUTER_POOL_SIZE 64 per shard        <  db DB_WORKER_THREADS 96
+#     db DB_POOL_SIZE 16 per shard x 3 = 48       << postgres max_connections 300
+# - cAdvisor and the frontend are switched off (profile "full"); Prometheus,
+#   Grafana, node-exporter and postgres-exporter stay up for screenshots.
+# ==========================================
+
+services:
+  postgres_0:
+    cpuset: "${STACK_CPUS:-0-11}"
+  postgres_1:
+    cpuset: "${STACK_CPUS:-0-11}"
+  postgres_2:
+    cpuset: "${STACK_CPUS:-0-11}"
+
+  cpp_database_0:
+    cpuset: "${STACK_CPUS:-0-11}"
+    environment:
+      DB_WORKER_THREADS: "96"
+      DB_POOL_SIZE: "16"
+      DB_MAX_QUEUE: "2000"
+  cpp_database_1:
+    cpuset: "${STACK_CPUS:-0-11}"
+    environment:
+      DB_WORKER_THREADS: "96"
+      DB_POOL_SIZE: "16"
+      DB_MAX_QUEUE: "2000"
+  cpp_database_2:
+    cpuset: "${STACK_CPUS:-0-11}"
+    environment:
+      DB_WORKER_THREADS: "96"
+      DB_POOL_SIZE: "16"
+      DB_MAX_QUEUE: "2000"
+
+  cpp_router:
+    cpuset: "${STACK_CPUS:-0-11}"
+    environment:
+      - ROUTER_WORKER_THREADS=320
+      - ROUTER_MAX_QUEUE=2000
+      - ROUTER_POOL_SIZE=64
+      - LOG_LEVEL=WARN
+
+  api_gateway:
+    cpuset: "${STACK_CPUS:-0-11}"
+    environment:
+      - UVICORN_WORKERS=${BENCH_API_WORKERS:-10}
+      - ROUTER_POOL_SIZE=24
+      - RATE_LIMIT_CONCURRENT=64
+      - QUEUE_TIMEOUT_SECONDS=5
+      - EMBEDDING_THREADS=1
+      # Micro-batching also helps on CPU (one ONNX call per batch).
+      - EMBEDDING_BATCHING=${BENCH_EMBEDDING_BATCHING:-on}
+      - EMBEDDING_MAX_BATCH=32
+      - EMBEDDING_MAX_WAIT_MS=2
+      - LLM_MODE=mock
+      - ANSWER_CACHE=off
+      - LOG_LEVEL=WARNING
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+
+  prometheus:
+    cpuset: "${STACK_CPUS:-0-11}"
+  grafana:
+    cpuset: "${STACK_CPUS:-0-11}"
+  node_exporter:
+    cpuset: "${STACK_CPUS:-0-11}"
+  postgres_exporter:
+    cpuset: "${STACK_CPUS:-0-11}"
+
+  # Heavy or irrelevant during a benchmark: only start with --profile full.
+  cadvisor:
+    profiles: ["full"]
+  frontend:
+    profiles: ["full"]

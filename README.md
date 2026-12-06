@@ -93,6 +93,13 @@ make eval URL=<GatewayUrl>        # deployed stack
 Results are written to `eval/results/retrieval-<timestamp>.json`. Ingest the
 full corpus first (the default), otherwise relevant passages may be missing.
 
+### Capacity benchmark (local, no cloud cost)
+
+`make bench-up` (add `GPU=1` for GPU embeddings), then `make bench-ingest`,
+then `make bench-local`. This runs a stepped k6 test with k6 pinned to its
+own CPU threads and reports the highest request rate that meets every
+steady-state threshold. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
 ### Serverless parity check (local)
 
 Runs the actual Lambda images through the Runtime Interface Emulator, using
@@ -152,6 +159,8 @@ Consistent hashing details:
 | `UVICORN_WORKERS` | `1` | Worker processes (local stack uses 6) |
 | `ROUTER_POOL_SIZE` | `32` | TCP connections per worker; keep workers × pool below the router's threads |
 | `CORS_MODE` | `app` | `none` when CORS is set on the Lambda Function URL |
+| `EMBEDDING_DEVICE` | `cpu` | `cuda` runs query embeddings on an NVIDIA GPU (needs `api_gateway/Dockerfile.gpu`) |
+| `EMBEDDING_BATCHING` | `off` | `on` micro-batches concurrent query embeddings (`EMBEDDING_MAX_BATCH`, `EMBEDDING_MAX_WAIT_MS`) |
 | `API_KEY` | _(empty)_ | Optional `X-API-Key` check. Not a secret if the browser sends it. |
 
 ---
