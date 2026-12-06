@@ -59,8 +59,8 @@ Conditions:
     - !Not [!Equals [!Ref BudgetEmail, ""]]
 
 Globals:
+  # Note: PackageType is not allowed in Globals; it is set on each function.
   Function:
-    PackageType: Image
     Architectures: [x86_64]
     Tags:
       project: legal-rag
@@ -116,6 +116,7 @@ Resources:
   Shard0Function:
     Type: AWS::Serverless::Function
     Properties:
+      PackageType: Image
       FunctionName: !Sub legal-rag-${Stage}-shard-0
       ImageUri: !Sub ${CppImageRepo}:${ImageTag}
       MemorySize: 512
@@ -135,6 +136,7 @@ Resources:
   Shard1Function:
     Type: AWS::Serverless::Function
     Properties:
+      PackageType: Image
       FunctionName: !Sub legal-rag-${Stage}-shard-1
       ImageUri: !Sub ${CppImageRepo}:${ImageTag}
       MemorySize: 512
@@ -154,6 +156,7 @@ Resources:
   Shard2Function:
     Type: AWS::Serverless::Function
     Properties:
+      PackageType: Image
       FunctionName: !Sub legal-rag-${Stage}-shard-2
       ImageUri: !Sub ${CppImageRepo}:${ImageTag}
       MemorySize: 512
@@ -173,6 +176,7 @@ Resources:
   RouterFunction:
     Type: AWS::Serverless::Function
     Properties:
+      PackageType: Image
       FunctionName: !Sub legal-rag-${Stage}-router
       ImageUri: !Sub ${CppImageRepo}:${ImageTag}
       MemorySize: 256
@@ -194,6 +198,7 @@ Resources:
   GatewayFunction:
     Type: AWS::Serverless::Function
     Properties:
+      PackageType: Image
       FunctionName: !Sub legal-rag-${Stage}-gateway
       ImageUri: !Sub ${GatewayImageRepo}:${ImageTag}
       # 1,769 MB = 1 full vCPU; 1,024 MB is enough for ~15 ms ONNX embeddings.

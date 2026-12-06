@@ -97,7 +97,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install cfn-lint==1.20.1 && cfn-lint infra/template.yaml infra/bootstrap.yaml
+      # cfn-lint >= 1.2x validates SAM natively. 1.20.1 pulled in an unpinned
+      # aws-sam-translator whose output its own schemas rejected (E3002).
+      - run: pip install cfn-lint==1.61.0 && cfn-lint infra/template.yaml infra/bootstrap.yaml
+
+  lambda-image:
+    name: Lambda image (Amazon Linux 2023)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # The build stage compiles the bootstrap and runs the serverless C++
+      # tests (SigV4 + HTTP client) on the production OS and libcurl, next to
+      # the ubuntu-22.04 run in the cpp job.
+      - name: Build and test (target build)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: cpp_serverless/Dockerfile
+          target: build
+          push: false
+          cache-from: type=gha,scope=cpp
+          cache-to: type=gha,mode=max,scope=cpp-test
 
   frontend:
     name: Frontend tests

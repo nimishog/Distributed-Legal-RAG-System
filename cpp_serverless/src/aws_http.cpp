@@ -4,18 +4,10 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
+#include <ctime>
 #include <stdexcept>
 
 namespace {
-
-// SHA-256 of the empty string: the payload hash for bodiless S3 requests.
-constexpr const char* EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-
-std::string env(const char* name) {
-    const char* value = std::getenv(name);
-    return value ? value : "";
-}
 
 size_t write_body(char* data, size_t size, size_t count, void* user) {
     static_cast<std::string*>(user)->append(data, size * count);
@@ -43,11 +35,47 @@ size_t write_header(char* data, size_t size, size_t count, void* user) {
     return size * count;
 }
 
-}  // namespace
+// Split a URL into the parts SigV4 signs, using curl's own URL parser so
+// the signed request matches what curl sends byte for byte.
+struct UrlParts {
+    std::string host_header;  // host, plus :port when the URL names one
+    std::string path;         // as sent, percent-encoded
+    std::string query;        // without '?'
+};
 
-AwsCredentials AwsCredentials::from_env() {
-    return AwsCredentials{env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY"), env("AWS_SESSION_TOKEN")};
+bool parse_url(const std::string& url, UrlParts& out, std::string& error) {
+    CURLU* handle = curl_url();
+    if (!handle) {
+        error = "curl_url failed";
+        return false;
+    }
+    bool ok = curl_url_set(handle, CURLUPART_URL, url.c_str(), 0) == CURLUE_OK;
+    auto part = [&](CURLUPart which, std::string& dest, bool required) {
+        char* value = nullptr;
+        const CURLUcode rc = curl_url_get(handle, which, &value, 0);
+        if (rc == CURLUE_OK && value) {
+            dest = value;
+            curl_free(value);
+        } else if (required) {
+            ok = false;
+        }
+    };
+    if (ok) {
+        std::string host, port;
+        part(CURLUPART_HOST, host, true);
+        // No CURLU_DEFAULT_PORT flag: only an explicit port is returned,
+        // matching curl's own Host header for that URL.
+        part(CURLUPART_PORT, port, false);
+        part(CURLUPART_PATH, out.path, true);
+        part(CURLUPART_QUERY, out.query, false);
+        out.host_header = port.empty() ? host : host + ":" + port;
+    }
+    curl_url_cleanup(handle);
+    if (!ok) error = "invalid URL: " + url;
+    return ok;
 }
+
+}  // namespace
 
 std::string HttpResponse::header(const std::string& lower_name) const {
     auto it = headers.find(lower_name);
@@ -118,25 +146,41 @@ HttpResponse AwsHttpClient::send(const std::string& method,
     header_list = curl_slist_append(header_list, "Expect:");
     for (const auto& h : headers) header_list = curl_slist_append(header_list, h.c_str());
 
-    std::string sigv4;
-    AwsCredentials creds;
     if (!service.empty()) {
-        // Read per request: Lambda may rotate credentials between sandboxes.
-        creds = AwsCredentials::from_env();
-        if (!creds.valid()) {
+        auto fail = [&](const std::string& reason) {
             curl_slist_free_all(header_list);
             release(handle);
-            response.error = "AWS credentials not found in environment";
+            response.error = reason;
             return response;
+        };
+        // Read per request: Lambda may rotate credentials between sandboxes.
+        const AwsCredentials creds = AwsCredentials::from_env();
+        if (!creds.valid()) return fail("AWS credentials not found in environment");
+
+        UrlParts parts;
+        std::string url_error;
+        if (!parse_url(url, parts, url_error)) return fail(url_error);
+
+        SigV4Request to_sign;
+        to_sign.method = method;
+        to_sign.host = parts.host_header;
+        to_sign.path = parts.path;
+        to_sign.query = parts.query;
+        to_sign.payload = body;
+        for (const auto& h : headers) {
+            const auto colon = h.find(':');
+            if (colon == std::string::npos) continue;
+            std::string value = h.substr(colon + 1);
+            value.erase(0, value.find_first_not_of(" \t"));
+            to_sign.headers[h.substr(0, colon)] = value;
         }
-        if (!creds.session_token.empty()) {
-            // Added before signing, so curl includes it in SignedHeaders.
-            header_list = curl_slist_append(header_list, ("x-amz-security-token: " + creds.session_token).c_str());
+        const SigV4Result signature = sigv4_sign(creds, region_, service, to_sign, std::time(nullptr));
+
+        // Send exactly the Host value that was signed.
+        header_list = curl_slist_append(header_list, ("Host: " + parts.host_header).c_str());
+        for (const auto& [name, value] : signature.headers) {
+            header_list = curl_slist_append(header_list, (name + ": " + value).c_str());
         }
-        sigv4 = "aws:amz:" + region_ + ":" + service;
-        curl_easy_setopt(handle, CURLOPT_AWS_SIGV4, sigv4.c_str());
-        curl_easy_setopt(handle, CURLOPT_USERNAME, creds.access_key_id.c_str());
-        curl_easy_setopt(handle, CURLOPT_PASSWORD, creds.secret_access_key.c_str());
     }
     curl_easy_setopt(handle, CURLOPT_HTTPHEADER, header_list);
 
@@ -150,22 +194,6 @@ HttpResponse AwsHttpClient::send(const std::string& method,
     curl_slist_free_all(header_list);
     release(handle);
     return response;
-}
-
-std::string uri_encode(const std::string& value, bool keep_slash) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(value.size());
-    for (unsigned char c : value) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || (keep_slash && c == '/')) {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 0x0F]);
-        }
-    }
-    return out;
 }
 
 bool is_emulator_target(const std::string& function) {
@@ -209,7 +237,8 @@ std::optional<std::string> invoke_lambda(AwsHttpClient& client,
 }
 
 std::string s3_get_object_url(AwsHttpClient& client, const std::string& url) {
-    HttpResponse resp = client.send("GET", url, "s3", "", {std::string("x-amz-content-sha256: ") + EMPTY_SHA256});
+    // sigv4_sign adds x-amz-content-sha256 for the s3 service.
+    HttpResponse resp = client.send("GET", url, "s3", "");
     if (!resp.transport_ok()) {
         throw std::runtime_error("GET " + url + " failed: " + resp.error);
     }

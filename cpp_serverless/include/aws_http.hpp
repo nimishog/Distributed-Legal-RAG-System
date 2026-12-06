@@ -6,12 +6,15 @@
 // The serverless tier makes exactly two kinds of AWS calls:
 //   * lambda:Invoke  (router -> shards)
 //   * s3:GetObject   (shard cold start: load its snapshot)
-// Both are plain HTTPS requests signed with SigV4. libcurl (>= 7.75) signs
-// requests itself via CURLOPT_AWS_SIGV4, so the SDK -- a large source download
-// and a 15-25 minute compile -- is not needed.
+// Both are plain HTTPS requests signed with SigV4. Signing is done by
+// sigv4.hpp (our own, version-independent implementation); libcurl only
+// transports the request. This avoids the SDK -- a large source download and
+// a 15-25 minute compile.
 //
 // Credentials come from the environment, which is how Lambda provides them:
 // AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN.
+
+#include "sigv4.hpp"
 
 #include <map>
 #include <mutex>
@@ -20,15 +23,6 @@
 #include <vector>
 
 typedef void CURL;
-
-struct AwsCredentials {
-    std::string access_key_id;
-    std::string secret_access_key;
-    std::string session_token;
-
-    static AwsCredentials from_env();
-    bool valid() const { return !access_key_id.empty() && !secret_access_key.empty(); }
-};
 
 struct HttpResponse {
     long status = 0;
@@ -73,9 +67,6 @@ private:
 void aws_http_global_init();
 
 // --- URL helpers (pure, unit-tested) ---------------------------------------
-
-// RFC 3986 percent-encoding of everything except unreserved characters.
-std::string uri_encode(const std::string& value, bool keep_slash = false);
 
 // "http://host:port" targets are local Lambda Runtime Interface Emulators.
 bool is_emulator_target(const std::string& function);

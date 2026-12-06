@@ -56,18 +56,23 @@ target_link_libraries(rag_core PUBLIC nlohmann_json::nlohmann_json OpenSSL::Cryp
 add_executable(shard_builder src/shard_builder.cpp)
 target_link_libraries(shard_builder PRIVATE rag_core)
 
-# AWS calls (lambda:Invoke, s3:GetObject) use libcurl's built-in SigV4
-# signing instead of aws-sdk-cpp: no large SDK download or compile.
+# AWS calls (lambda:Invoke, s3:GetObject) are signed by our own SigV4 code
+# (src/sigv4.cpp, OpenSSL) and sent with libcurl -- no aws-sdk-cpp. The only
+# libcurl feature beyond plain HTTP we rely on is the URL API (7.62+).
+add_library(sigv4 STATIC src/sigv4.cpp)
+target_include_directories(sigv4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(sigv4 PUBLIC OpenSSL::Crypto)
+
 if(BUILD_LAMBDA)
-    find_package(CURL 7.75 REQUIRED)
+    find_package(CURL 7.62 REQUIRED)
 else()
-    find_package(CURL 7.75 QUIET)
+    find_package(CURL 7.62 QUIET)
 endif()
 
 if(CURL_FOUND)
     add_library(aws_http STATIC src/aws_http.cpp)
     target_include_directories(aws_http PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_libraries(aws_http PUBLIC CURL::libcurl)
+    target_link_libraries(aws_http PUBLIC sigv4 CURL::libcurl)
 else()
     message(STATUS "libcurl development files not found: skipping aws_http and its tests")
 endif()
@@ -87,8 +92,8 @@ if(BUILD_TESTS)
     FetchContent_MakeAvailable(googletest)
     enable_testing()
 
-    add_executable(run_tests tests/test_shard_assignment.cpp tests/test_lambda_core.cpp)
-    target_link_libraries(run_tests PRIVATE rag_core gtest_main)
+    add_executable(run_tests tests/test_shard_assignment.cpp tests/test_lambda_core.cpp tests/test_sigv4.cpp)
+    target_link_libraries(run_tests PRIVATE rag_core sigv4 gtest_main)
     add_test(NAME ServerlessTests COMMAND run_tests)
 
     if(CURL_FOUND)

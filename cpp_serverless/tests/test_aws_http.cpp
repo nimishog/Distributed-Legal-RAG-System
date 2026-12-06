@@ -175,13 +175,13 @@ std::string to_hex(const unsigned char* data, size_t n) {
     return out;
 }
 
-std::string sha256_hex(const std::string& data) {
+std::string ref_sha256_hex(const std::string& data) {
     unsigned char digest[SHA256_DIGEST_LENGTH];
     SHA256(reinterpret_cast<const unsigned char*>(data.data()), data.size(), digest);
     return to_hex(digest, sizeof(digest));
 }
 
-std::string hmac(const std::string& key, const std::string& data) {
+std::string ref_hmac(const std::string& key, const std::string& data) {
     unsigned char out[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
     HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
@@ -233,7 +233,7 @@ std::string verify_sigv4(const Request& r, const std::string& secret) {
     }
     const auto payload_header = r.headers.find("x-amz-content-sha256");
     const std::string payload_hash =
-        payload_header != r.headers.end() ? payload_header->second : sha256_hex(r.body);
+        payload_header != r.headers.end() ? payload_header->second : ref_sha256_hex(r.body);
 
     const std::string canonical_request = r.method + "\n" + path + "\n" + query + "\n" + canonical_headers + "\n" +
                                           signed_headers + "\n" + payload_hash;
@@ -241,13 +241,13 @@ std::string verify_sigv4(const Request& r, const std::string& secret) {
     if (amz_date.size() < 8) return "missing x-amz-date";
     const std::string scope = credential[1] + "/" + credential[2] + "/" + credential[3] + "/" + credential[4];
     const std::string string_to_sign =
-        "AWS4-HMAC-SHA256\n" + amz_date + "\n" + scope + "\n" + sha256_hex(canonical_request);
+        "AWS4-HMAC-SHA256\n" + amz_date + "\n" + scope + "\n" + ref_sha256_hex(canonical_request);
 
-    std::string key = hmac("AWS4" + secret, credential[1]);
-    key = hmac(key, credential[2]);
-    key = hmac(key, credential[3]);
-    key = hmac(key, "aws4_request");
-    const std::string sig = hmac(key, string_to_sign);
+    std::string key = ref_hmac("AWS4" + secret, credential[1]);
+    key = ref_hmac(key, credential[2]);
+    key = ref_hmac(key, credential[3]);
+    key = ref_hmac(key, "aws4_request");
+    const std::string sig = ref_hmac(key, string_to_sign);
     const std::string expected = to_hex(reinterpret_cast<const unsigned char*>(sig.data()), sig.size());
     if (expected != signature) return "signature mismatch: expected " + expected + " got " + signature;
     return "";
@@ -339,6 +339,9 @@ TEST_F(AwsHttpTest, S3GetIsSignedForS3AndReturnsBinaryBody) {
     EXPECT_EQ(r.target, "/corpus/v1/shard-0.bin");
     EXPECT_EQ(r.headers.at("x-amz-content-sha256"), EMPTY_SHA256);
     EXPECT_NE(r.headers.at("authorization").find("/ap-south-1/s3/aws4_request"), std::string::npos);
+    const std::string signed_headers = auth_field(r.headers.at("authorization"), "SignedHeaders");
+    EXPECT_NE(signed_headers.find("x-amz-content-sha256"), std::string::npos) << signed_headers;
+    EXPECT_NE(signed_headers.find("x-amz-security-token"), std::string::npos) << signed_headers;
     EXPECT_EQ(verify_sigv4(r, "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "");
 }
 
