@@ -23,7 +23,6 @@ def fetch_legalbench() -> List[Dict[str, Any]]:
             "isaacus/legal-rag-bench",
             "corpus",
             split="test",
-            trust_remote_code=True,
         )
         print(f"Loaded legal-rag-bench corpus: {len(dataset)} examples")
 
@@ -111,7 +110,11 @@ def main():
     try:
         documents = fetch_legalbench()
     except Exception as e:
-        print(f"Failed to load LegalBench: {e}. Using fallback.")
+        # Never silently replace the real corpus with synthetic samples: that
+        # would publish a "successful" index of fake data.
+        if os.getenv("ALLOW_FALLBACK", "0") != "1":
+            raise SystemExit(f"Failed to load legal-rag-bench: {e}. Set ALLOW_FALLBACK=1 to use sample data.")
+        print(f"Failed to load legal-rag-bench: {e}. ALLOW_FALLBACK=1, using sample data.")
         documents = fetch_local_fallback()
 
     output_file = DATA_DIR / "raw_documents.json"

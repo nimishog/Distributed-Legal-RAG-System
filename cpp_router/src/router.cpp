@@ -1,4 +1,5 @@
 #include "router.hpp"
+#include "merge.hpp"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -50,7 +51,7 @@ constexpr std::chrono::seconds IDLE_TIMEOUT{60};
 constexpr std::chrono::seconds SHUTDOWN_TIMEOUT{30};
 constexpr std::chrono::seconds DEDUP_TTL{5};
 constexpr std::chrono::seconds DNS_TTL{300};
-constexpr std::chrono::seconds REQUEST_DEADLINE{10};
+constexpr size_t REPLICATION_FACTOR = 2;
 
 namespace {
 
@@ -101,6 +102,8 @@ Router::Router(int port, const std::vector<Node>& nodes, int http_port, size_t w
       worker_pool_(worker_threads, max_request_queue) {
     const char* pool_size_env = std::getenv("ROUTER_POOL_SIZE");
     pool_size_per_node_ = pool_size_env ? std::stoul(pool_size_env) : DEFAULT_POOL_SIZE;
+    const char* idle_env = std::getenv("ROUTER_CLIENT_IDLE_TIMEOUT");
+    if (idle_env) client_idle_timeout_ = std::chrono::seconds(std::stol(idle_env));
     for (const auto& node : nodes) {
         hash_ring_.add_node(node.id, node.host, node.port);
     }
@@ -142,51 +145,45 @@ ThreadPool::~ThreadPool() {
 
 void Router::start() {
     // Main binary protocol server
-    server_fd_ = socket(AF_INET, SOCK_STREAM, 0);
+    server_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd_ == -1) {
         throw std::runtime_error("Failed to create socket");
     }
 
     int opt = 1;
-    setsockopt(server_fd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-#ifdef SO_REUSEPORT
-    setsockopt(server_fd_, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
-#endif
+    setsockopt(server_fd_.load(), SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = INADDR_ANY;
     addr.sin_port = htons(port_);
 
-    if (bind(server_fd_, (sockaddr*)&addr, sizeof(addr)) < 0) {
+    if (::bind(server_fd_.load(), (sockaddr*)&addr, sizeof(addr)) < 0) {
         throw std::runtime_error("Failed to bind");
     }
 
-    if (listen(server_fd_, 128) < 0) {
+    if (::listen(server_fd_.load(), 1024) < 0) {
         throw std::runtime_error("Failed to listen");
     }
 
     // HTTP health check server
-    http_server_fd_ = socket(AF_INET, SOCK_STREAM, 0);
+    http_server_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (http_server_fd_ == -1) {
         throw std::runtime_error("Failed to create HTTP socket");
     }
 
-    setsockopt(http_server_fd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-#ifdef SO_REUSEPORT
-    setsockopt(http_server_fd_, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
-#endif
+    setsockopt(http_server_fd_.load(), SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
     sockaddr_in http_addr{};
     http_addr.sin_family = AF_INET;
     http_addr.sin_addr.s_addr = INADDR_ANY;
     http_addr.sin_port = htons(http_port_);
 
-    if (bind(http_server_fd_, (sockaddr*)&http_addr, sizeof(http_addr)) < 0) {
+    if (::bind(http_server_fd_.load(), (sockaddr*)&http_addr, sizeof(http_addr)) < 0) {
         throw std::runtime_error("Failed to bind HTTP port");
     }
 
-    if (listen(http_server_fd_, 128) < 0) {
+    if (::listen(http_server_fd_.load(), 128) < 0) {
         throw std::runtime_error("Failed to listen on HTTP port");
     }
 
@@ -197,16 +194,27 @@ void Router::start() {
     run_accept_loop();
 }
 
-void Router::stop() {
+void Router::request_stop() {
+    // Async-signal-safe: an atomic store plus shutdown(2). shutdown() wakes
+    // the blocked accept() calls so both accept loops return; the rest of the
+    // teardown happens in stop() on a normal thread.
     running_ = false;
-    if (server_fd_ != -1) {
-        close(server_fd_);
-        server_fd_ = -1;
+    const int fd = server_fd_;
+    if (fd != -1) ::shutdown(fd, SHUT_RDWR);
+    const int http_fd = http_server_fd_;
+    if (http_fd != -1) ::shutdown(http_fd, SHUT_RDWR);
+}
+
+void Router::stop() {
+    request_stop();
+    {
+        std::lock_guard<std::mutex> lock(stop_mutex_);
+        stop_cv_.notify_all();
     }
-    if (http_server_fd_ != -1) {
-        close(http_server_fd_);
-        http_server_fd_ = -1;
-    }
+    const int fd = server_fd_.exchange(-1);
+    if (fd != -1) ::close(fd);
+    const int http_fd = http_server_fd_.exchange(-1);
+    if (http_fd != -1) ::close(http_fd);
 
     // Wait for in-flight requests to complete (with timeout)
     auto deadline = std::chrono::steady_clock::now() + shutdown_timeout_;
@@ -233,7 +241,10 @@ void Router::stop() {
 
 void Router::health_check_loop() {
     while (running_) {
-        std::this_thread::sleep_for(health_interval_);
+        {
+            std::unique_lock<std::mutex> lock(stop_mutex_);
+            stop_cv_.wait_for(lock, health_interval_, [this]() { return !running_.load(); });
+        }
         if (!running_) break;
 
         auto nodes = hash_ring_.get_all_nodes();
@@ -297,16 +308,19 @@ void Router::run_http_accept_loop() {
     while (running_) {
         sockaddr_in client_addr{};
         socklen_t client_len = sizeof(client_addr);
-        int client_fd = accept(http_server_fd_, (sockaddr*)&client_addr, &client_len);
+        int client_fd = ::accept(http_server_fd_.load(), (sockaddr*)&client_addr, &client_len);
         if (client_fd < 0) {
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
-                continue;
-            }
-            if (running_) {
-                LOG_WARN("HTTP accept error: " << std::strerror(errno));
-            }
-            break;
+            if (!running_) break;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            LOG_WARN("HTTP accept error: " << std::strerror(errno));
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
         }
+        // Bound how long a slow client can block the (single-threaded)
+        // health endpoint, which the container healthcheck depends on.
+        struct timeval http_tv{2, 0};
+        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &http_tv, sizeof(http_tv));
+        setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &http_tv, sizeof(http_tv));
         handle_http_client(client_fd);
     }
 }
@@ -353,19 +367,14 @@ void Router::run_accept_loop() {
     while (running_) {
         sockaddr_in client_addr{};
         socklen_t client_len = sizeof(client_addr);
-        int client_fd = accept(server_fd_, (sockaddr*)&client_addr, &client_len);
+        int client_fd = ::accept(server_fd_.load(), (sockaddr*)&client_addr, &client_len);
         if (client_fd < 0) {
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
-                continue;
-            }
-            if (running_) {
-                LOG_WARN("Accept error: " << std::strerror(errno));
-            }
-            if (errno == EMFILE || errno == ENFILE || errno == ENOMEM || errno == ECONNABORTED) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                continue;
-            }
-            break;
+            if (!running_) break;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) continue;
+            LOG_WARN("Accept error: " << std::strerror(errno));
+            // EMFILE/ENFILE/ENOMEM under load: back off instead of spinning.
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
         }
 
         if (!worker_pool_.enqueue([this, client_fd]() {
@@ -379,30 +388,44 @@ void Router::run_accept_loop() {
 }
 
 bool Router::send_to_node(const Node& node, const std::string& request, std::string& response) {
-    auto conn = acquire_connection(node);
-    if (!conn) {
-        return false;
-    }
-    bool ok = false;
-    if (write_frame(conn->fd, request)) {
-        ok = read_frame(conn->fd, response);
-    }
-
-    // If the round-trip failed, invalidate the connection so the pool
-    // recreates it on the next acquire instead of reusing a broken fd.
-    if (!ok) {
-        std::lock_guard<std::mutex> lock(pool_mutex_);
-        conn->valid = false;
-        if (conn->fd != -1) {
-            close(conn->fd);
-            conn->fd = -1;
+    // A pooled connection may have been closed by the shard while idle (the
+    // shard drops idle clients after 30 s). Such a failure is detected only
+    // on use, so retry exactly once on a freshly connected socket. Only
+    // reused connections are retried: a failure on a fresh connection means
+    // the node itself is unhealthy and retrying would just double the wait.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        auto conn = acquire_connection(node);
+        if (!conn) {
+            return false;
         }
-        conn->in_use = false;
-        conn->last_used = std::chrono::steady_clock::now();
-    } else {
-        release_connection(conn);
+        const bool was_reused = conn->reused;
+        bool ok = false;
+        response.clear();
+        if (write_frame(conn->fd, request)) {
+            ok = read_frame(conn->fd, response);
+        }
+
+        if (ok) {
+            release_connection(conn);
+            return true;
+        }
+
+        // Invalidate the connection so the pool recreates it on the next
+        // acquire instead of reusing a broken fd.
+        {
+            std::lock_guard<std::mutex> lock(pool_mutex_);
+            conn->valid = false;
+            if (conn->fd != -1) {
+                close(conn->fd);
+                conn->fd = -1;
+            }
+            conn->in_use = false;
+            conn->last_used = std::chrono::steady_clock::now();
+        }
+        if (!was_reused) break;
     }
-    return ok;
+    response.clear();
+    return false;
 }
 
 UpstreamConnection* Router::acquire_connection(const Node& node) {
@@ -464,6 +487,8 @@ UpstreamConnection* Router::acquire_connection(const Node& node) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+
+    conn->reused = (conn->fd != -1 && conn->valid);
 
     // Connect outside the pool lock so DNS/connect latency does not stall
     // every other request.
@@ -655,8 +680,14 @@ std::vector<Node> healthy_nodes(const std::vector<Node>& nodes) {
 void Router::handle_client(int client_fd) {
     InFlightGuard guard(in_flight_requests_);
 
+    // Release this worker thread when a (pooled) client connection sits idle.
+    // Each connection occupies one worker thread for its whole lifetime, so
+    // without this, idle keep-alive connections from the gateway starve new
+    // connections (including health checks) once they outnumber the workers.
+    struct timeval idle_tv{static_cast<time_t>(client_idle_timeout_.count()), 0};
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &idle_tv, sizeof(idle_tv));
+
     while (running_) {
-        auto request_start = std::chrono::steady_clock::now();
         std::string request;
         if (!read_frame(client_fd, request)) {
             break;
@@ -676,7 +707,8 @@ void Router::handle_client(int client_fd) {
         std::string op = req.value("op", "");
 
         // Request deduplication: return a recent identical response if present.
-        std::string cache_key = request;
+        // Keyed by a SHA-256 digest so large batch payloads are not retained.
+        const std::string cache_key = request_digest(request);
         {
             std::lock_guard<std::mutex> lock(dedup_mutex_);
             auto now = std::chrono::steady_clock::now();
@@ -724,20 +756,15 @@ void Router::handle_client(int client_fd) {
         // inserts/deletes and would return stale results.
         if (op != "search" && response.find("\"status\":\"ok\"") != std::string::npos) {
             std::lock_guard<std::mutex> lock(dedup_mutex_);
-            auto expires_at = std::chrono::steady_clock::now() + dedup_ttl_;
-            request_cache_[cache_key] = RequestCacheEntry{response, expires_at};
+            const auto now = std::chrono::steady_clock::now();
+            prune_request_cache_locked(now);
+            request_cache_[cache_key] = RequestCacheEntry{response, now + dedup_ttl_};
         }
 
-        // Enforce per-request deadline so a slow upstream does not block
-        // the client indefinitely.
-        auto elapsed = std::chrono::steady_clock::now() - request_start;
-        if (elapsed >= REQUEST_DEADLINE) {
-            response = R"({"status":"error","code":"REQUEST_TIMEOUT","message":"Request deadline exceeded"})";
-            if (!write_frame(client_fd, response)) {
-                break;
-            }
-            break;
-        }
+        // Upstream calls are bounded by per-socket timeouts in
+        // ensure_connected(), so the real outcome is always reported. (A
+        // post-hoc "deadline exceeded" rewrite would tell the client a write
+        // failed after it had already been committed.)
 
         if (!write_frame(client_fd, response)) {
             break;
@@ -768,127 +795,151 @@ bool Router::handle_search(const json& req, const std::string& raw_request, std:
         }));
     }
 
-    int transport_successes = 0;
-    for (auto& f : futures) {
+    for (size_t i = 0; i < futures.size(); ++i) {
         bool ok = false;
-        try { ok = f.get(); } catch (...) { ok = false; }
-        if (ok) transport_successes++;
+        try { ok = futures[i].get(); } catch (...) { ok = false; }
+        if (!ok) raw_responses[i].clear();
     }
 
-    // Count application-level successes separately from transport successes.
-    int app_successes = 0;
-    std::map<std::string, json> merged;
-    for (const auto& raw : raw_responses) {
-        if (raw.empty()) continue;
-        try {
-            json resp = json::parse(raw);
-            if (resp.value("status", "") != "ok") continue;
-            app_successes++;
-            for (const auto& item : resp.value("results", json::array())) {
-                std::string id = item.value("id", "");
-                if (id.empty()) continue;
-                double score = item.value("score", 0.0);
-                auto it = merged.find(id);
-                if (it == merged.end() || score > it->second.value("score", 0.0)) {
-                    merged[id] = item;
-                }
-            }
-        } catch (...) {
-            continue;
-        }
-    }
-
-    if (app_successes == 0) {
-        response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"All upstreams failed"})";
-        return true;
-    }
-
-    std::vector<json> items;
-    items.reserve(merged.size());
-    for (auto& [id, item] : merged) {
-        items.push_back(std::move(item));
-    }
-    std::sort(items.begin(), items.end(), [](const json& a, const json& b) {
-        return a.value("score", 0.0) > b.value("score", 0.0);
-    });
-    if (items.size() > top_k) {
-        items.resize(top_k);
-    }
-
-    json resp;
-    resp["status"] = "ok";
-    resp["results"] = items;
-    resp["partial"] = (app_successes < static_cast<int>(nodes.size()));
-    resp["search_results_count"] = items.size();
-    response = resp.dump();
+    response = merge_search_results(raw_responses, top_k, nodes.size());
     return true;
 }
 
+std::string Router::request_digest(const std::string& request) {
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(request.data()), request.size(), digest);
+    return std::string(reinterpret_cast<const char*>(digest), SHA256_DIGEST_LENGTH);
+}
+
+void Router::prune_request_cache_locked(std::chrono::steady_clock::time_point now) {
+    // Sweep at most once per second; each entry is a 32-byte key plus a small
+    // response, and entries expire after dedup_ttl_.
+    if (now - last_cache_prune_ < std::chrono::seconds(1)) return;
+    last_cache_prune_ = now;
+    for (auto it = request_cache_.begin(); it != request_cache_.end();) {
+        if (it->second.expires_at <= now) {
+            it = request_cache_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 bool Router::handle_write(const json& req, const std::string& raw_request, std::string& response) {
-    std::string key;
-    if (req.value("op", "") == "insert") {
-        key = req.value("id", "");
-        if (!key.empty() && !is_valid_uuid(key)) {
+    const bool single = req.value("op", "") == "insert";
+
+    // Group the payload by replica set: each chunk is placed by consistent
+    // hashing on its *own* id (primary + replica), so one batch may fan out
+    // to every shard. Each group is sent as its own batch.
+    struct Group {
+        std::vector<Node> targets;
+        json chunks = json::array();
+    };
+    std::map<std::string, Group> groups;
+
+    auto add_to_group = [&](const std::string& id, const json* chunk) -> bool {
+        auto targets = hash_ring_.get_nodes(id, static_cast<int>(REPLICATION_FACTOR));
+        if (targets.empty()) return false;
+        std::string group_key;
+        for (const auto& t : targets) group_key += t.id + ",";
+        auto& group = groups[group_key];
+        group.targets = std::move(targets);
+        if (chunk) group.chunks.push_back(*chunk);
+        return true;
+    };
+
+    if (single) {
+        const std::string id = req.value("id", "");
+        if (!is_valid_uuid(id)) {
             response = R"({"status":"error","code":"INVALID_ARG","message":"id must be a valid UUID"})";
             return true;
         }
+        if (!add_to_group(id, nullptr)) {
+            response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"No healthy nodes"})";
+            return true;
+        }
     } else {
-        auto chunks = req.value("chunks", json::array());
+        const auto chunks = req.value("chunks", json::array());
+        if (chunks.empty()) {
+            response = R"({"status":"ok","partial":false})";
+            return true;
+        }
         for (const auto& chunk : chunks) {
             const std::string id = chunk.value("id", "");
-            if (!id.empty() && !is_valid_uuid(id)) {
+            if (!is_valid_uuid(id)) {
                 response = R"({"status":"error","code":"INVALID_ARG","message":"every chunk id must be a valid UUID"})";
                 return true;
             }
-        }
-        if (!chunks.empty()) key = chunks[0].value("id", "");
-    }
-
-    auto targets = hash_ring_.get_nodes(key, 2);
-    if (targets.empty()) {
-        response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"No healthy nodes"})";
-        return true;
-    }
-
-    // Issue inserts to the replica nodes concurrently so the slowest node
-    // determines latency rather than the sum of both nodes.
-    std::vector<std::string> node_responses(targets.size());
-    std::vector<std::future<bool>> futures;
-    futures.reserve(targets.size());
-    for (size_t i = 0; i < targets.size(); ++i) {
-        futures.push_back(std::async(std::launch::async, [this, &targets, &raw_request, &node_responses, i]() {
-            std::string resp;
-            bool ok = send_to_node(targets[i], raw_request, resp);
-            node_responses[i] = std::move(resp);
-            return ok;
-        }));
-    }
-
-    int successes = 0;
-    for (size_t i = 0; i < targets.size(); ++i) {
-        bool ok = futures[i].get();
-        if (ok) {
-            // Only count the write as successful if the shard actually returned
-            // status "ok". send_to_node() returns true on any response, so a
-            // shard-side error would otherwise be masked as success.
-            try {
-                if (json::parse(node_responses[i]).value("status", "") == "ok") {
-                    successes++;
-                }
-            } catch (...) {
-                // Unparseable response: treat as failure.
+            if (!add_to_group(id, &chunk)) {
+                response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"No healthy nodes"})";
+                return true;
             }
         }
     }
 
-    if (successes == 0) {
-        response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"All upstreams failed"})";
-        return true;
+    // Build one (request, target) job per group member and run them all
+    // concurrently so total latency is that of the slowest shard.
+    struct Job {
+        const Group* group;
+        size_t target_index;
+        std::string request;
+        std::string response;
+    };
+    std::vector<Job> jobs;
+    for (const auto& [key, group] : groups) {
+        const std::string payload = single
+            ? raw_request
+            : json{{"op", "batch_insert"}, {"chunks", group.chunks}}.dump();
+        for (size_t i = 0; i < group.targets.size(); ++i) {
+            jobs.push_back(Job{&group, i, payload, {}});
+        }
+    }
+
+    std::vector<std::future<bool>> futures;
+    futures.reserve(jobs.size());
+    for (auto& job : jobs) {
+        futures.push_back(std::async(std::launch::async, [this, &job]() {
+            try {
+                return send_to_node(job.group->targets[job.target_index], job.request, job.response);
+            } catch (...) {
+                return false;
+            }
+        }));
+    }
+
+    // Count, per group, how many replicas acknowledged with status "ok".
+    std::map<const Group*, size_t> acked;
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        bool ok = false;
+        try { ok = futures[i].get(); } catch (...) { ok = false; }
+        if (!ok) continue;
+        try {
+            if (json::parse(jobs[i].response).value("status", "") == "ok") {
+                acked[jobs[i].group]++;
+            }
+        } catch (...) {
+            // Unparseable response: treat as failure.
+        }
+    }
+
+    // Every chunk must be stored on at least one shard. The write is
+    // "partial" if any chunk has fewer than REPLICATION_FACTOR copies
+    // (including when too few nodes are healthy to place both replicas).
+    const size_t total_nodes = hash_ring_.get_all_nodes().size();
+    const size_t wanted = std::min(REPLICATION_FACTOR, total_nodes);
+    bool partial = false;
+    for (const auto& [key, group] : groups) {
+        const size_t ok_count = acked[&group];
+        if (ok_count == 0) {
+            response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"All replicas failed for some chunks"})";
+            return true;
+        }
+        if (ok_count < wanted) partial = true;
     }
 
     json resp;
     resp["status"] = "ok";
-    resp["partial"] = successes < static_cast<int>(targets.size());
+    resp["partial"] = partial;
     response = resp.dump();
     return true;
 }

@@ -2,16 +2,18 @@
 // Distributed Legal RAG - k6 Load Test
 // ==========================================
 //
-// WARNING: The default scenario below is ramp_10k (10,000 VUs).
-// Running 10k VUs requires:
-//   1. WSL2 memory allocated to at least 24-28 GB (edit %USERPROFILE%\.wslconfig
-//      on Windows, then run: wsl --shutdown).
-//   2. ulimit -n raised to at least 65536 inside WSL for 10k concurrent sockets.
-//   3. Codebase concurrency limits raised (see docker-compose.local.yml and
-//      api_gateway/src/routers/ask.py).
+// Target: 10,000 users each asking a question every 5 s = 2,000 requests/s.
+// Run the full-scale test against the isolated *loadtest* stack (LLM_MODE=mock)
+// from a machine with enough CPU and bandwidth -- NOT from a laptop/WSL host that
+// is also running the stack:
 //
-// For a safe smoke test on a smaller machine, run:
-//   k6 run -e SCENARIO=smoke k6-load-test.js
+//   k6 run -e SCENARIO=users_10k -e UNIQUE=true -e BASE_URL=<gateway-url> k6-load-test.js
+//
+// UNIQUE=true appends a nonce to every question so requests bypass the answer
+// cache and exercise embedding + sharded search. Without it, the test mostly
+// measures cache hits (which is also worth knowing).
+//
+// The default scenario is the small, safe "smoke" run.
 // ==========================================
 
 import http from 'k6/http';
@@ -25,7 +27,9 @@ import { textSummary } from 'https://jslib.k6.io/k6-summary/0.0.2/index.js';
 // ==========================================
 
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8000';
-const SCENARIO = __ENV.SCENARIO || 'ramp_10k';
+const SCENARIO = __ENV.SCENARIO || 'smoke';
+const UNIQUE = (__ENV.UNIQUE || 'false') === 'true';
+const TARGET_RPS = Number(__ENV.TARGET_RPS || 2000);
 
 const MAX_VUS = Number(__ENV.MAX_VUS || 10000);
 const SOAK_VUS = Number(__ENV.SOAK_VUS || 1000);
@@ -37,24 +41,25 @@ const API_KEY = __ENV.API_KEY || '';
 const THINK_MIN = Number(__ENV.THINK_MIN || 0.5);
 const THINK_MAX = Number(__ENV.THINK_MAX || 2.5);
 
-const P95_THRESHOLD = Number(__ENV.P95_THRESHOLD || 30000);
-const ERROR_RATE_THRESHOLD = Number(__ENV.ERROR_RATE_THRESHOLD || 0.60);
+const P95_THRESHOLD = Number(__ENV.P95_THRESHOLD || 800);
+const ERROR_RATE_THRESHOLD = Number(__ENV.ERROR_RATE_THRESHOLD || 0.01);
 
-const REQUEST_TIMEOUT_MS = Number(__ENV.REQUEST_TIMEOUT_MS || 60000);
+const REQUEST_TIMEOUT_MS = Number(__ENV.REQUEST_TIMEOUT_MS || 30000);
 
 // Legal questions
 const LEGAL_QUESTIONS = new SharedArray('questions', function() {
   return [
-    "What is the statute of limitations for breach of contract in California?",
-    "What are the elements of a negligence claim in New York?",
-    "How does the discovery rule affect statute of limitations in federal court?",
-    "What is the difference between compensatory and punitive damages?",
-    "When does attorney-client privilege apply to corporate communications?",
-    "What are the requirements for a valid arbitration agreement?",
-    "How does the Erie doctrine apply in diversity jurisdiction?",
-    "What is the standard for summary judgment in federal court?",
-    "What constitutes a material breach of contract?",
-    "How are damages calculated in intellectual property infringement?"
+    // Matches the corpus: Victorian (Australia) Criminal Charge Book.
+    "What must the prosecution prove for the offence of theft?",
+    "How should the jury be directed on self-defence?",
+    "What are the elements of recklessly causing serious injury?",
+    "When is a tendency evidence direction required?",
+    "What is the test for intoxication in relation to intention?",
+    "How is the defence of duress defined in Victoria?",
+    "What must be proved for murder by unlawful and dangerous act?",
+    "When can a jury use evidence of incriminating conduct?",
+    "What are the elements of aggravated burglary?",
+    "How should a judge direct the jury on identification evidence?"
   ];
 });
 
@@ -66,6 +71,8 @@ const llmLatency = new Trend('llm_latency');
 const totalRequests = new Counter('total_requests');
 const successfulRequests = new Counter('successful_requests');
 const emptyResults = new Rate('empty_results');
+const throttled = new Rate('throttled');       // 429 (Lambda concurrency cap) / 503 (fast-fail)
+const cacheHits = new Rate('cache_hits');
 
 const SCENARIOS = {
   smoke: {
@@ -90,6 +97,21 @@ const SCENARIOS = {
       { duration: '2m', target: 200 },
       { duration: '1m', target: 300 },
       { duration: '1m', target: 0 },
+    ],
+  },
+  // 10k users x 1 query / 5 s. An arrival-rate executor models this
+  // directly: k6 keeps starting 2,000 iterations/s regardless of latency,
+  // using up to maxVUs concurrent VUs.
+  users_10k: {
+    executor: 'ramping-arrival-rate',
+    startRate: 0,
+    timeUnit: '1s',
+    preAllocatedVUs: Number(__ENV.PREALLOCATED_VUS || 2000),
+    maxVUs: MAX_VUS,
+    stages: [
+      { duration: '5m', target: TARGET_RPS },
+      { duration: '10m', target: TARGET_RPS },
+      { duration: '2m', target: 0 },
     ],
   },
   ramp_10k: {
@@ -131,14 +153,17 @@ export const options = {
     'http_req_duration': [`p(95)<${P95_THRESHOLD}`],
     'errors': [`rate<${ERROR_RATE_THRESHOLD}`],
     'http_req_failed': [`rate<${ERROR_RATE_THRESHOLD}`],
-    'checks': ['rate>0.50'],
+    'checks': ['rate>0.99'],
     'empty_results': ['rate<0.10'],
+    'throttled': ['rate<0.01'],
   },
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
 };
 
 function getRandomQuestion() {
-  return LEGAL_QUESTIONS[Math.floor(Math.random() * LEGAL_QUESTIONS.length)];
+  const q = LEGAL_QUESTIONS[Math.floor(Math.random() * LEGAL_QUESTIONS.length)];
+  // A nonce makes every question unique so it misses the answer cache.
+  return UNIQUE ? `${q} (ref ${__VU}-${__ITER}-${Math.random().toString(36).slice(2, 8)})` : q;
 }
 
 function buildHeaders() {
@@ -186,6 +211,8 @@ export default function () {
     });
 
     errorRate.add(!success);
+    throttled.add(res.status === 429 || res.status === 503);
+    if (body && typeof body.cached === 'boolean') cacheHits.add(body.cached);
 
     if (success) {
       successfulRequests.add(1);
@@ -201,8 +228,10 @@ export default function () {
     }
   });
 
-  const thinkTime = THINK_MIN + Math.random() * (THINK_MAX - THINK_MIN);
-  sleep(thinkTime);
+  // Arrival-rate scenarios pace themselves; think time only applies to VU-based ones.
+  if (SCENARIO !== 'users_10k') {
+    sleep(THINK_MIN + Math.random() * (THINK_MAX - THINK_MIN));
+  }
 }
 
 export function setup() {
@@ -210,18 +239,19 @@ export function setup() {
   console.log(`Scenario: ${SCENARIO}`);
   console.log(`MAX_VUS: ${MAX_VUS}`);
 
-  if (SCENARIO === 'ramp_10k') {
-    console.warn('WARNING: Running 10k VUs. Ensure WSL has 24-28 GB RAM allocated and stack concurrency limits are raised.');
+  if (SCENARIO === 'users_10k' || SCENARIO === 'ramp_10k') {
+    console.warn('WARNING: full-scale run. Target the loadtest stack (LLM_MODE=mock) from a dedicated load generator.');
   }
 
-  const health = http.get(`${BASE_URL}/health`, { timeout: '10s' });
+  // Generous timeout: the first call may cold-start gateway, router and shards.
+  const health = http.get(`${BASE_URL}/health`, { timeout: '30s' });
   if (health.status !== 200) {
     throw new Error(`Preflight failed: /health returned ${health.status}`);
   }
   console.log('Health check passed - services are up');
 
   if (__ENV.PREFLIGHT_ASK === 'true') {
-    const res = http.post(`${BASE_URL}/api/ask`, JSON.stringify({ question: 'preflight', top_k: 1 }), { headers: buildHeaders(), timeout: '10s' });
+    const res = http.post(`${BASE_URL}/api/ask`, JSON.stringify({ question: LEGAL_QUESTIONS[0], top_k: 1 }), { headers: buildHeaders(), timeout: '30s' });
     if (res.status !== 200) {
       throw new Error(`Preflight /api/ask failed: ${res.status}`);
     }

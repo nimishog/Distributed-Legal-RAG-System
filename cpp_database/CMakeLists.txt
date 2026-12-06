@@ -74,7 +74,10 @@ endif()
 set(SOURCES
     src/main.cpp
     src/server.cpp
+    src/ops.cpp
     src/postgres_storage.cpp
+    src/in_memory_storage.cpp
+    src/snapshot.cpp
     src/vector_math.cpp
 )
 
@@ -93,7 +96,11 @@ if(BUILD_TESTS)
     add_executable(run_tests
         tests/test_vector_math.cpp
         tests/test_storage.cpp
+        tests/test_in_memory_storage.cpp
+        src/ops.cpp
         src/postgres_storage.cpp
+        src/in_memory_storage.cpp
+        src/snapshot.cpp
         src/vector_math.cpp
     )
     target_include_directories(run_tests PRIVATE

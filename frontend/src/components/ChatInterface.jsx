@@ -199,14 +199,15 @@ function ChatInterface({ messages, isLoading, error, onSendMessage, onClearChat,
             <span className="text-6xl mb-4">⚖</span>
             <h2 className="text-lg font-medium text-white mb-2">Ask a legal question</h2>
             <p className="text-sm max-w-xs text-center">
-              I can help with legal research using a distributed vector database
-              and GPT-4o-mini. Try asking about statutes, case law, or legal concepts.
+              Answers are grounded in the Victorian Criminal Charge Book (Australia),
+              retrieved from a sharded vector index. Try asking about offences,
+              defences or jury directions.
             </p>
             <div className="mt-6 flex flex-wrap gap-2 justify-center">
               {[
-                "What is the statute of limitations for breach of contract in California?",
-                "What are the elements of a negligence claim in New York?",
-                "How does the discovery rule affect statute of limitations in federal court?",
+                "What must the prosecution prove for the offence of theft?",
+                "How should the jury be directed on self-defence?",
+                "When is a tendency evidence direction required?",
               ].map((q, i) => (
                 <button
                   key={i}
@@ -231,14 +232,22 @@ function ChatInterface({ messages, isLoading, error, onSendMessage, onClearChat,
         <div ref={messagesEndRef} />
       </MessagesArea>
 
-      {showStats && lastMessage.searchLatencyMs && (
+      {showStats && lastMessage.totalLatencyMs != null && (
         <StatsBar>
-          <StatItem>
-            Search: <strong>{lastMessage.searchLatencyMs.toFixed(0)}ms</strong>
-          </StatItem>
-          <StatItem>
-            LLM: <strong>{lastMessage.llmLatencyMs.toFixed(0)}ms</strong>
-          </StatItem>
+          {lastMessage.cached ? (
+            <StatItem>
+              <strong>cached answer</strong>
+            </StatItem>
+          ) : (
+            <>
+              <StatItem>
+                Search: <strong>{lastMessage.searchLatencyMs.toFixed(0)}ms</strong>
+              </StatItem>
+              <StatItem>
+                LLM: <strong>{lastMessage.llmLatencyMs.toFixed(0)}ms</strong>
+              </StatItem>
+            </>
+          )}
           <StatItem>
             Total: <strong>{lastMessage.totalLatencyMs.toFixed(0)}ms</strong>
           </StatItem>

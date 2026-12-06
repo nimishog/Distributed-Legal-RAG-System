@@ -2,7 +2,6 @@
 
 import os
 import pytest
-import asyncio
 
 
 def pytest_configure(config):
@@ -13,14 +12,6 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "slow: mark test as slow running"
     )
-
-
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create an event loop for the test session."""
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
 
 
 # Test environment variables

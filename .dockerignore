@@ -1,0 +1,14 @@
+# Applies to builds whose context is the repository root
+# (cpp_serverless/Dockerfile). Service images use their own directories.
+.git
+**/build
+**/node_modules
+**/dist
+**/__pycache__
+**/.venv
+data_ingestion/data
+frontend
+secrets
+certbot
+*.log
+summary.json

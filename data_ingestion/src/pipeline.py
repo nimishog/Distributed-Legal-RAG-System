@@ -26,12 +26,22 @@ def run_step(name: str, module: str) -> bool:
 def main():
     os.environ.setdefault("PYTHONPATH", "/app")
 
+    # INGEST_TARGET=router    (default) load chunks into the running TCP
+    #                         router (local docker-compose stack).
+    # INGEST_TARGET=snapshots stop after embedding; cpp_serverless's
+    #                         shard_builder turns data/embedded_chunks.json
+    #                         into S3 shard snapshots (serverless deployment).
+    target = os.getenv("INGEST_TARGET", "router")
     steps = [
         ("Fetch Legal Data", "src.fetch_legal_data"),
         ("Chunk Documents", "src.chunker"),
         ("Generate Embeddings", "src.embedder"),
-        ("Load to Router", "src.socket_client"),
     ]
+    if target == "router":
+        steps.append(("Load to Router", "src.socket_client"))
+    elif target != "snapshots":
+        print(f"Unknown INGEST_TARGET={target!r} (expected 'router' or 'snapshots')")
+        sys.exit(2)
 
     print("Starting Legal RAG Data Ingestion Pipeline")
     print(f"Max chunks: {os.getenv('MAX_INGESTION_CHUNKS', '1000')}")

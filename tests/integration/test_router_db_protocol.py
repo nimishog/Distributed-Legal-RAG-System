@@ -12,6 +12,7 @@ Run against a live local stack:
 
 import json
 import os
+import random
 import socket
 import struct
 import uuid
@@ -34,10 +35,23 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
-def one_hot(index: int) -> List[float]:
-    vec = [0.0] * EMBEDDING_DIM
-    vec[index % EMBEDDING_DIM] = 1.0
-    return vec
+def random_vec() -> List[float]:
+    """A fresh random direction: no two test documents ever tie on score.
+
+    (One-hot vectors made tests depend on insertion order and on leftovers
+    from earlier runs, because every document with the same one-hot vector
+    scores exactly 1.0.)"""
+    return [random.gauss(0.0, 1.0) for _ in range(EMBEDDING_DIM)]
+
+
+# Every id inserted by a test is deleted afterwards so the suite never
+# pollutes a developer's local corpus (and RAG answers) with test documents.
+_CREATED: List[str] = []
+
+
+def track(doc_id: str) -> str:
+    _CREATED.append(doc_id)
+    return doc_id
 
 
 class ProtocolClient:
@@ -68,24 +82,38 @@ class ProtocolClient:
             print(f"Failed to send frame: {e}")
             return False
 
-    def read_frame(self) -> dict:
-        length_data = self.sock.recv(4)
-        if len(length_data) != 4:
-            raise ConnectionError("Failed to read frame length")
-        length = struct.unpack(">I", length_data)[0]
-
+    def _recv_exact(self, n: int) -> bytes:
         data = bytearray()
-        while len(data) < length:
-            chunk = self.sock.recv(length - len(data))
+        while len(data) < n:
+            chunk = self.sock.recv(n - len(data))
             if not chunk:
                 raise ConnectionError("Connection closed")
             data.extend(chunk)
-        return json.loads(data.decode("utf-8"))
+        return bytes(data)
+
+    def read_frame(self) -> dict:
+        length = struct.unpack(">I", self._recv_exact(4))[0]
+        return json.loads(self._recv_exact(length).decode("utf-8"))
 
     def send_request(self, payload: dict) -> dict:
         if not self.send_frame(payload):
             raise ConnectionError("Failed to send")
         return self.read_frame()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def cleanup_created_documents():
+    yield
+    if not _CREATED:
+        return
+    client = ProtocolClient(ROUTER_HOST, ROUTER_PORT)
+    client.connect()
+    try:
+        response = client.send_request({"op": "delete", "ids": list(_CREATED)})
+        assert response.get("status") == "ok", f"cleanup failed: {response}"
+    finally:
+        client.close()
+        _CREATED.clear()
 
 
 class TestRouterDBProtocol:
@@ -143,8 +171,8 @@ class TestRouterDBProtocol:
             assert "total_chunks" in response
 
     def test_insert_and_search(self, router_client):
-        doc_id = new_id()
-        embedding = one_hot(1)
+        doc_id = track(new_id())
+        embedding = random_vec()
 
         response = router_client.send_request({
             "op": "insert",
@@ -163,30 +191,32 @@ class TestRouterDBProtocol:
         assert response.get("status") == "ok"
         assert len(response["results"]) > 0
         assert response["results"][0]["id"] == doc_id
-        assert response["results"][0]["score"] > 0.9
+        assert response["results"][0]["score"] > 0.99
 
-    def test_batch_insert(self, router_client):
+    def test_batch_insert_routes_every_chunk(self, router_client):
         chunks = [{
-            "id": new_id(),
+            "id": track(new_id()),
             "text": f"Batch test document {i} about legal topic.",
-            "embedding": one_hot(i + 10),
+            "embedding": random_vec(),
             "metadata": {"batch": True, "index": i},
         } for i in range(10)]
 
         response = router_client.send_request({"op": "batch_insert", "chunks": chunks})
         assert response.get("status") == "ok"
+        assert response.get("partial") is False
 
-        response = router_client.send_request({
-            "op": "search",
-            "embedding": one_hot(10),
-            "top_k": 5,
-        })
-        assert response.get("status") == "ok"
-        assert len(response["results"]) > 0
+        # Each chunk is placed by its own id (not the batch's first id), and
+        # every one of them must be retrievable.
+        for chunk in chunks:
+            response = router_client.send_request({
+                "op": "search", "embedding": chunk["embedding"], "top_k": 1,
+            })
+            assert response.get("status") == "ok"
+            assert response["results"][0]["id"] == chunk["id"]
 
     def test_delete_operation(self, router_client):
         doc_id = new_id()
-        embedding = one_hot(7)
+        embedding = random_vec()
 
         response = router_client.send_request({
             "op": "insert",
@@ -215,8 +245,8 @@ class TestRouterDBProtocol:
             assert response["results"][0]["id"] != doc_id
 
     def test_search_fans_out_to_all_shards(self, router_client):
-        doc_id = new_id()
-        embedding = one_hot(20)
+        doc_id = track(new_id())
+        embedding = random_vec()
 
         router_client.send_request({
             "op": "insert",
@@ -239,38 +269,40 @@ class TestRouterDBProtocol:
             "op": "insert",
             "id": "not-a-uuid",
             "text": "invalid id",
-            "embedding": one_hot(1),
+            "embedding": random_vec(),
             "metadata": {},
         })
         assert response.get("status") == "error"
         assert response.get("code") == "INVALID_ARG"
 
     def test_router_distributes_documents(self, router_client):
-        # Insert a batch of one-hot vectors; each lands on a shard chosen by
-        # consistent hashing. Search fan-out must still retrieve them all.
-        for i in range(20):
-            router_client.send_request({
+        # Each document lands on shards chosen by consistent hashing; search
+        # fan-out must still retrieve every one of them as the top hit.
+        docs = [(track(new_id()), random_vec()) for _ in range(20)]
+        for i, (doc_id, vec) in enumerate(docs):
+            response = router_client.send_request({
                 "op": "insert",
-                "id": new_id(),
+                "id": doc_id,
                 "text": f"Load balancing test document {i}",
-                "embedding": one_hot(i),
+                "embedding": vec,
                 "metadata": {"test": "load_balancing"},
             })
+            assert response.get("status") == "ok"
 
-        for i in range(20):
+        for doc_id, vec in docs:
             response = router_client.send_request({
-                "op": "search", "embedding": one_hot(i), "top_k": 1,
+                "op": "search", "embedding": vec, "top_k": 1,
             })
             assert response.get("status") == "ok"
-            assert len(response["results"]) == 1
+            assert response["results"][0]["id"] == doc_id
 
     def test_sequential_requests(self, router_client):
         for i in range(20):
             response = router_client.send_request({
                 "op": "insert",
-                "id": new_id(),
+                "id": track(new_id()),
                 "text": f"Concurrent test document {i}",
-                "embedding": one_hot(30 + i),
+                "embedding": random_vec(),
                 "metadata": {"concurrent": True},
             })
             assert response.get("status") == "ok"
@@ -285,8 +317,8 @@ class TestRouterDBProtocol:
 
     def test_large_payload(self, router_client):
         large_text = "x" * (1024 * 1024)
-        embedding = one_hot(99)
-        doc_id = new_id()
+        embedding = random_vec()
+        doc_id = track(new_id())
 
         response = router_client.send_request({
             "op": "insert",

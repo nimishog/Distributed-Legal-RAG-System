@@ -1,0 +1,309 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Distributed Legal RAG - serverless, scale-to-zero deployment.
+  Function URL -> gateway Lambda (FastAPI + ONNX embeddings + answer cache)
+  -> router Lambda (C++) -> 3 shard Lambdas (C++, in-memory snapshots from S3).
+  Nothing here bills while idle except storage (S3, DynamoDB, ECR, logs).
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [prod, loadtest]
+    Default: prod
+    Description: prod serves users; loadtest is an isolated copy (use LlmMode=mock).
+  ImageTag:
+    Type: String
+    Description: Image tag (git SHA) pushed to both ECR repositories.
+  GatewayImageRepo:
+    Type: String
+    Description: ECR repository URI for the gateway image (from the bootstrap stack).
+  CppImageRepo:
+    Type: String
+    Description: ECR repository URI for the C++ router/shard image (from the bootstrap stack).
+  CorpusVersion:
+    Type: String
+    Default: none
+    Description: Snapshot version under s3://<bucket>/corpus/<version>/ (set by the ingest workflow).
+  LlmMode:
+    Type: String
+    AllowedValues: [openai, mock]
+    Default: openai
+  OpenAIKeyParameter:
+    Type: String
+    Default: /legal-rag/openai_api_key
+    Description: SSM SecureString parameter holding the OpenAI API key.
+  CorsOrigin:
+    Type: String
+    Default: https://distributed-legal-rag.vercel.app
+  GatewayReservedConcurrency:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    Description: >
+      Hard cap on concurrent gateway instances. Requests above it get HTTP 429
+      instead of unbounded spend. Use ~400-600 for the 2,000 QPS load test
+      (needs the account concurrency quota raised first).
+  BudgetEmail:
+    Type: String
+    Default: ""
+    Description: Email for the monthly budget alert (prod only; empty = no budget).
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 10
+
+Conditions:
+  IsProd: !Equals [!Ref Stage, prod]
+  CreateBudget: !And
+    - !Condition IsProd
+    - !Not [!Equals [!Ref BudgetEmail, ""]]
+
+Globals:
+  Function:
+    PackageType: Image
+    Architectures: [x86_64]
+    Tags:
+      project: legal-rag
+      stage: !Ref Stage
+
+Resources:
+  # ---------------------------------------------------------------- storage
+  CorpusBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - Key: project
+          Value: legal-rag
+
+  AnswerCacheTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      Tags:
+        - Key: project
+          Value: legal-rag
+
+  # -------------------------------------------------------------- C++ tier
+  Shard0Function:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub legal-rag-${Stage}-shard-0
+      ImageUri: !Sub ${CppImageRepo}:${ImageTag}
+      MemorySize: 512
+      Timeout: 10
+      Environment:
+        Variables:
+          ROLE: shard
+          SHARD_ID: "0"
+          CORPUS_BUCKET: !Ref CorpusBucket
+          CORPUS_PREFIX: !Sub corpus/${CorpusVersion}/
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub ${CorpusBucket.Arn}/corpus/*
+
+  Shard1Function:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub legal-rag-${Stage}-shard-1
+      ImageUri: !Sub ${CppImageRepo}:${ImageTag}
+      MemorySize: 512
+      Timeout: 10
+      Environment:
+        Variables:
+          ROLE: shard
+          SHARD_ID: "1"
+          CORPUS_BUCKET: !Ref CorpusBucket
+          CORPUS_PREFIX: !Sub corpus/${CorpusVersion}/
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub ${CorpusBucket.Arn}/corpus/*
+
+  Shard2Function:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub legal-rag-${Stage}-shard-2
+      ImageUri: !Sub ${CppImageRepo}:${ImageTag}
+      MemorySize: 512
+      Timeout: 10
+      Environment:
+        Variables:
+          ROLE: shard
+          SHARD_ID: "2"
+          CORPUS_BUCKET: !Ref CorpusBucket
+          CORPUS_PREFIX: !Sub corpus/${CorpusVersion}/
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub ${CorpusBucket.Arn}/corpus/*
+
+  RouterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub legal-rag-${Stage}-router
+      ImageUri: !Sub ${CppImageRepo}:${ImageTag}
+      MemorySize: 256
+      Timeout: 5
+      Environment:
+        Variables:
+          ROLE: router
+          SHARD_FUNCTIONS: !Join [",", [!Ref Shard0Function, !Ref Shard1Function, !Ref Shard2Function]]
+          SHARD_TIMEOUT_MS: "2000"
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref Shard0Function
+        - LambdaInvokePolicy:
+            FunctionName: !Ref Shard1Function
+        - LambdaInvokePolicy:
+            FunctionName: !Ref Shard2Function
+
+  # ---------------------------------------------------------------- gateway
+  GatewayFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub legal-rag-${Stage}-gateway
+      ImageUri: !Sub ${GatewayImageRepo}:${ImageTag}
+      # 1,769 MB = 1 full vCPU; 1,024 MB is enough for ~15 ms ONNX embeddings.
+      MemorySize: 1024
+      Timeout: 30
+      ReservedConcurrentExecutions: !Ref GatewayReservedConcurrency
+      Environment:
+        Variables:
+          SEARCH_BACKEND: lambda
+          ROUTER_FUNCTION_NAME: !Ref RouterFunction
+          ROUTER_INVOKE_TIMEOUT: "5"
+          ANSWER_CACHE_TABLE: !Ref AnswerCacheTable
+          CORPUS_VERSION: !Ref CorpusVersion
+          LLM_MODE: !Ref LlmMode
+          OPENAI_API_KEY_SSM_PARAM: !Ref OpenAIKeyParameter
+          # CORS is configured on the Function URL below; app-level CORS off.
+          CORS_MODE: none
+          EXPOSE_SYSTEM_HEALTH: "false"
+          LOG_LEVEL: !If [IsProd, WARNING, INFO]
+          UVICORN_WORKERS: "1"
+          # One request per Lambda instance; Lambda concurrency is the limiter.
+          RATE_LIMIT_CONCURRENT: "4"
+          QUEUE_TIMEOUT_SECONDS: "2"
+      FunctionUrlConfig:
+        AuthType: NONE
+        InvokeMode: BUFFERED
+        Cors:
+          AllowOrigins:
+            - !Ref CorsOrigin
+          AllowMethods: [GET, POST]
+          AllowHeaders: [content-type, x-api-key, x-request-id]
+          ExposeHeaders: [retry-after, x-request-id]
+          MaxAge: 3600
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RouterFunction
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt AnswerCacheTable.Arn
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OpenAIKeyParameter}
+
+  # ------------------------------------------------------------------- logs
+  GatewayLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${GatewayFunction}
+      RetentionInDays: 7
+  RouterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RouterFunction}
+      RetentionInDays: 7
+  Shard0LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${Shard0Function}
+      RetentionInDays: 7
+  Shard1LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${Shard1Function}
+      RetentionInDays: 7
+  Shard2LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${Shard2Function}
+      RetentionInDays: 7
+
+  # ----------------------------------------------------------------- budget
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: CreateBudget
+    Properties:
+      Budget:
+        BudgetName: legal-rag-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
+
+Outputs:
+  GatewayUrl:
+    Description: Public HTTPS endpoint (set as VITE_API_URL on Vercel).
+    Value: !GetAtt GatewayFunctionUrl.FunctionUrl
+  GatewayFunctionName:
+    Value: !Ref GatewayFunction
+  RouterFunctionName:
+    Value: !Ref RouterFunction
+  CorpusBucketName:
+    Value: !Ref CorpusBucket
+  AnswerCacheTableName:
+    Value: !Ref AnswerCacheTable

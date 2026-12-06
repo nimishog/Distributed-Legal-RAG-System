@@ -34,8 +34,13 @@ private:
         bool in_use = false;
     };
 
-    std::unique_ptr<pqxx::connection> acquire();
-    void release(std::unique_ptr<pqxx::connection>&& conn);
+    struct Lease {
+        size_t slot;
+        std::unique_ptr<pqxx::connection> conn;
+    };
+
+    Lease acquire();
+    void release(size_t slot, std::unique_ptr<pqxx::connection> conn);
     void configure_connection(pqxx::connection& conn);
 
     std::string conn_string_;

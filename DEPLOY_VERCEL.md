@@ -5,7 +5,8 @@ gateway over HTTPS.
 
 ## Prerequisites
 - GitHub repository connected to Vercel
-- Production API gateway running at `https://nimish-legal-rag.duckdns.org`
+- The serverless stack deployed (see `docs/AWS_SERVERLESS.md`); its
+  `GatewayUrl` output is the API URL
 
 ## Quick Deploy
 
@@ -24,7 +25,7 @@ gateway over HTTPS.
 
    | Variable | Value | Notes |
    |----------|-------|-------|
-   | `VITE_API_URL` | `https://nimish-legal-rag.duckdns.org` | Production, Preview, Development |
+   | `VITE_API_URL` | `GatewayUrl` output of `legal-rag-prod` (`https://<id>.lambda-url.ap-south-1.on.aws`) | Production, Preview, Development |
    | `VITE_API_KEY` | _(your API key)_ | **Only if** `API_KEY` is set on the gateway |
 
    `VITE_*` variables are baked into the bundle at build time, so redeploy
@@ -36,36 +37,24 @@ gateway over HTTPS.
 
 1. Open the deployment URL.
 2. Ask a question and confirm the answer renders with citations.
-3. Check the browser Network tab: requests go to `https://nimish-legal-rag.duckdns.org`.
+3. Check the browser Network tab: requests go to the Lambda Function URL.
+   The first request after an idle period can take a few seconds (cold start).
 
 ## CORS
 
-The gateway must allow the Vercel origin. On the EC2 host, set in `.env`:
-
-```bash
-# Exact production origin
-CORS_ORIGINS=["https://distributed-legal-rag.vercel.app"]
-
-# Optional: also allow Vercel preview deployments
-CORS_ORIGIN_REGEX=^https://.*\.vercel\.app$
-```
-
-The gateway reads `CORS_ORIGINS` from `.env` at container start, so you can
-change the Vercel domain without rebuilding the image:
-
-```bash
-docker compose -f docker-compose.prod.yml up -d --no-deps api_gateway
-```
+CORS is configured on the Lambda Function URL (not in the app). The allowed
+origin comes from the `CORS_ORIGIN` repository variable (default
+`https://distributed-legal-rag.vercel.app`) and is applied on the next deploy.
 
 ## Troubleshooting
 
 ### CORS errors
-- Confirm `CORS_ORIGINS` in `.env` matches the Vercel origin.
-- Restart the gateway (`docker compose -f docker-compose.prod.yml up -d --no-deps api_gateway`).
+- Confirm the `CORS_ORIGIN` variable matches the Vercel origin exactly
+  (scheme + host, no trailing slash), then re-run the deploy workflow.
 
 ### API connection errors
-- Verify `VITE_API_URL` points at the correct backend.
-- Check that the gateway `/health` endpoint is reachable.
+- Verify `VITE_API_URL` points at the `GatewayUrl` output.
+- `curl <GatewayUrl>/health` should return 200 once a corpus has been ingested.
 
 ## Git Integration
 

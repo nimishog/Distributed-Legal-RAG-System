@@ -14,11 +14,13 @@ std::string get_env(const char* name, const std::string& default_value = "") {
     return val ? val : default_value;
 }
 
-Router* g_router = nullptr;
+std::atomic<Router*> g_router{nullptr};
 
-void signal_handler(int signum) {
-    if (g_router) {
-        g_router->stop();
+void signal_handler(int) {
+    // Only async-signal-safe work here; stop() runs on the main thread after
+    // start() returns.
+    if (Router* router = g_router.load()) {
+        router->request_stop();
     }
 }
 
@@ -68,6 +70,9 @@ int main() {
         Router router(port, nodes, http_port, worker_threads, max_queue);
         g_router = &router;
         router.start();
+        g_router = nullptr;
+        std::cout << "Shutting down router" << std::endl;
+        router.stop();
     } catch (const std::exception& e) {
         std::cerr << "Fatal error: " << e.what() << std::endl;
         return 1;

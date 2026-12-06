@@ -49,72 +49,50 @@ void PostgresStorage::prepare_statements(pqxx::connection& conn) {
         "SELECT 1");
 }
 
-std::unique_ptr<pqxx::connection> PostgresStorage::acquire() {
-    size_t idx = pool_size_;
-    // Find or reserve a slot under the lock.
-    {
-        std::unique_lock<std::mutex> lock(pool_mutex_);
-        for (size_t i = 0; i < pool_.size(); ++i) {
-            if (!pool_[i].in_use) {
-                pool_[i].in_use = true;
-                idx = i;
-                break;
-            }
-        }
-        if (idx == pool_size_ && pool_.size() < pool_size_) {
-            pool_.push_back({nullptr, true});
-            idx = pool_.size() - 1;
-        }
-    }
-
-    // Wait for a free slot with timeout.
-    if (idx == pool_size_) {
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        while (true) {
-            {
-                std::unique_lock<std::mutex> lock(pool_mutex_);
-                for (size_t i = 0; i < pool_.size(); ++i) {
-                    if (!pool_[i].in_use) {
-                        pool_[i].in_use = true;
-                        idx = i;
-                        break;
-                    }
+PostgresStorage::Lease PostgresStorage::acquire() {
+    // Reserve a free slot. Every slot is created up front in the constructor,
+    // so waiting is the only option when all of them are busy.
+    size_t idx = pool_.size();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (true) {
+        {
+            std::lock_guard<std::mutex> lock(pool_mutex_);
+            for (size_t i = 0; i < pool_.size(); ++i) {
+                if (!pool_[i].in_use) {
+                    pool_[i].in_use = true;
+                    idx = i;
+                    break;
                 }
             }
-            if (idx != pool_size_) break;
-            if (std::chrono::steady_clock::now() > deadline) {
-                throw std::runtime_error("Timeout waiting for database connection from pool");
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
+        if (idx != pool_.size()) break;
+        if (std::chrono::steady_clock::now() > deadline) {
+            throw std::runtime_error("Timeout waiting for database connection from pool");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
-    // Move the connection out of the slot.
+    // Move the connection out of its slot; the slot stays reserved
+    // (in_use=true) until release(idx, ...) returns it.
     std::unique_ptr<pqxx::connection> conn;
     {
-        std::unique_lock<std::mutex> lock(pool_mutex_);
+        std::lock_guard<std::mutex> lock(pool_mutex_);
         conn = std::move(pool_[idx].conn);
     }
 
-    // Validate/reconnect OUTSIDE the lock. Validate only via is_open; reconnect
-    // on stale connection.
-    bool need_reconnect = (conn == nullptr) || !conn->is_open();
-    if (!need_reconnect) {
-        // lightweight check; no SQL validation per acquire
-    }
-    if (need_reconnect) {
+    // Reconnect outside the lock if the connection is missing or broken.
+    if (!conn || !conn->is_open()) {
         try {
             conn = std::make_unique<pqxx::connection>(conn_string_);
             configure_connection(*conn);
-        } catch (const std::exception& e) {
-            std::unique_lock<std::mutex> lock(pool_mutex_);
-            pool_[idx].in_use = false;
-            pool_[idx].conn = nullptr;
+        } catch (...) {
+            // Free *this* slot (with no connection) so it is recreated on the
+            // next acquire instead of leaking.
+            release(idx, nullptr);
             throw;
         }
     }
-
-    return conn;
+    return Lease{idx, std::move(conn)};
 }
 
 void PostgresStorage::configure_connection(pqxx::connection& conn) {
@@ -128,22 +106,13 @@ void PostgresStorage::configure_connection(pqxx::connection& conn) {
     }
 }
 
-void PostgresStorage::release(std::unique_ptr<pqxx::connection>&& conn) {
+void PostgresStorage::release(size_t slot, std::unique_ptr<pqxx::connection> conn) {
     std::lock_guard<std::mutex> lock(pool_mutex_);
-    for (auto& wrapper : pool_) {
-        if (!wrapper.conn) {
-            wrapper.conn = std::move(conn);
-            wrapper.in_use = false;
-            return;
-        }
-    }
-    // Should not happen if pool_size_ is respected, but handle gracefully
-    if (pool_.size() < pool_size_) {
-        pool_.push_back({std::move(conn), false});
-    } else {
-        // Pool is full, just close the connection
-        // (connection will be closed when unique_ptr is destroyed)
-    }
+    if (slot >= pool_.size()) return;
+    // Return the connection to the exact slot it was leased from. Broken
+    // connections are kept and replaced lazily by the next acquire().
+    pool_[slot].conn = std::move(conn);
+    pool_[slot].in_use = false;
 }
 
 std::string PostgresStorage::vector_to_pg_array(const std::vector<float>& vec) {
@@ -164,17 +133,18 @@ void PostgresStorage::insert(const std::string& id,
                              const std::string& text,
                              const std::vector<float>& embedding,
                              const json& metadata) {
-    auto conn = acquire();
+    auto lease = acquire();
+    auto& conn = lease.conn;
     try {
         pqxx::work txn(*conn);
         txn.exec_prepared("insert_chunk",
             id, text, vector_to_pg_array(embedding), metadata.dump());
         txn.commit();
     } catch (const std::exception& e) {
-        release(std::move(conn));
+        release(lease.slot, std::move(conn));
         throw std::runtime_error("Insert failed: " + std::string(e.what()));
     }
-    release(std::move(conn));
+    release(lease.slot, std::move(conn));
 }
 
 void PostgresStorage::batch_insert(const std::vector<InsertRequest>& requests) {
@@ -192,7 +162,8 @@ void PostgresStorage::batch_insert(const std::vector<InsertRequest>& requests) {
         }
     }
 
-    auto conn = acquire();
+    auto lease = acquire();
+    auto& conn = lease.conn;
     try {
         pqxx::work txn(*conn);
 
@@ -242,16 +213,17 @@ void PostgresStorage::batch_insert(const std::vector<InsertRequest>& requests) {
             ids_array, texts_array, embeddings_array, metadatas_array);
         txn.commit();
     } catch (const std::exception& e) {
-        release(std::move(conn));
+        release(lease.slot, std::move(conn));
         throw std::runtime_error("Batch insert failed: " + std::string(e.what()));
     }
-    release(std::move(conn));
+    release(lease.slot, std::move(conn));
 }
 
 std::vector<SearchResult> PostgresStorage::search(const std::vector<float>& embedding,
                                                   size_t top_k,
                                                   const json& filter) {
-    auto conn = acquire();
+    auto lease = acquire();
+    auto& conn = lease.conn;
     std::vector<SearchResult> results;
     try {
         pqxx::work txn(*conn);
@@ -267,16 +239,17 @@ std::vector<SearchResult> PostgresStorage::search(const std::vector<float>& embe
         }
         txn.commit();
     } catch (const std::exception& e) {
-        release(std::move(conn));
+        release(lease.slot, std::move(conn));
         throw std::runtime_error("Search failed: " + std::string(e.what()));
     }
-    release(std::move(conn));
+    release(lease.slot, std::move(conn));
     return results;
 }
 
 void PostgresStorage::remove(const std::vector<std::string>& ids) {
     if (ids.empty()) return;
-    auto conn = acquire();
+    auto lease = acquire();
+    auto& conn = lease.conn;
     try {
         pqxx::work txn(*conn);
         auto vec_to_pg_array = [](const std::vector<std::string>& vec) -> std::string {
@@ -300,10 +273,10 @@ void PostgresStorage::remove(const std::vector<std::string>& ids) {
         txn.exec_prepared("delete_chunks", ids_array);
         txn.commit();
     } catch (const std::exception& e) {
-        release(std::move(conn));
+        release(lease.slot, std::move(conn));
         throw std::runtime_error("Delete failed: " + std::string(e.what()));
     }
-    release(std::move(conn));
+    release(lease.slot, std::move(conn));
 }
 
 HealthStatus PostgresStorage::health() {
@@ -312,7 +285,8 @@ HealthStatus PostgresStorage::health() {
     status.total_chunks = 0;
     auto start = std::chrono::steady_clock::now();
 
-    auto conn = acquire();
+    auto lease = acquire();
+    auto& conn = lease.conn;
     try {
         pqxx::work txn(*conn);
         txn.exec_prepared("health_check");
@@ -344,12 +318,12 @@ HealthStatus PostgresStorage::health() {
         status.message = "OK";
     } catch (const std::exception& e) {
         status.message = e.what();
-        release(std::move(conn));
+        release(lease.slot, std::move(conn));
         status.latency = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start);
         return status;
     }
-    release(std::move(conn));
+    release(lease.slot, std::move(conn));
 
     status.latency = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);

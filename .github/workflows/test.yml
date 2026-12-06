@@ -6,10 +6,31 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  DOCKER_COMPOSE_VERSION: v2.29.7
+
 jobs:
   cpp:
     name: C++ unit tests
     runs-on: ubuntu-22.04
+    services:
+      # Real pgvector so PostgresStorageTest runs instead of skipping.
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: legal_rag
+          POSTGRES_USER: rag_user
+          POSTGRES_PASSWORD: localdev
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rag_user -d legal_rag"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_DB_HOST: localhost
+      TEST_DB_PORT: "5432"
+      TEST_DB_NAME: legal_rag
+      TEST_DB_USER: rag_user
+      TEST_DB_PASSWORD: localdev
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -17,7 +38,12 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ pkg-config libssl-dev libpq-dev
+          sudo apt-get install -y cmake g++ pkg-config libssl-dev libpq-dev postgresql-client
+
+      - name: Apply schema
+        env:
+          PGPASSWORD: localdev
+        run: psql -h localhost -U rag_user -d legal_rag -v ON_ERROR_STOP=1 -f init_db.sql
 
       - name: Build and test cpp_database
         run: |
@@ -31,6 +57,12 @@ jobs:
           cmake --build cpp_router/build --parallel
           ctest --test-dir cpp_router/build --output-on-failure
 
+      - name: Build and test cpp_serverless (shared core, no AWS SDK)
+        run: |
+          cmake -S cpp_serverless -B cpp_serverless/build -DBUILD_TESTS=ON
+          cmake --build cpp_serverless/build --parallel
+          ctest --test-dir cpp_serverless/build --output-on-failure
+
   python:
     name: Python tests
     runs-on: ubuntu-22.04
@@ -41,10 +73,11 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-
-      - name: Install CPU-only PyTorch
-        run: pip install --extra-index-url https://download.pytorch.org/whl/cpu torch==2.3.1
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            api_gateway/requirements*.txt
+            data_ingestion/requirements*.txt
 
       - name: Run data_ingestion tests
         run: |
@@ -55,6 +88,16 @@ jobs:
         run: |
           pip install -r api_gateway/requirements-dev.txt
           cd api_gateway && python -m pytest tests/ -v
+
+  infra:
+    name: Lint CloudFormation
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install cfn-lint==1.20.1 && cfn-lint infra/template.yaml infra/bootstrap.yaml
 
   frontend:
     name: Frontend tests
@@ -86,8 +129,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Start local stack
-        run: docker compose -f docker-compose.local.yml up -d --build
+      - name: Install docker-compose (standalone)
+        run: |
+          sudo curl -fsSL -o /usr/local/bin/docker-compose \
+            "https://github.com/docker/compose/releases/download/${DOCKER_COMPOSE_VERSION}/docker-compose-linux-x86_64"
+          sudo chmod +x /usr/local/bin/docker-compose
+          docker-compose version
+
+      - name: Start local stack (no monitoring)
+        run: |
+          docker-compose -f docker-compose.local.yml up -d --build \
+            postgres_0 postgres_1 postgres_2 cpp_database_0 cpp_database_1 cpp_database_2 cpp_router api_gateway
 
       - name: Wait for API health
         run: |
@@ -98,13 +150,13 @@ jobs:
             sleep 5
           done
           echo "health=$code"
-          [ "$code" = "200" ] || { docker compose -f docker-compose.local.yml logs api_gateway; exit 1; }
+          [ "$code" = "200" ] || { docker-compose -f docker-compose.local.yml logs api_gateway cpp_router; exit 1; }
 
       - name: Run router/database protocol tests
         run: |
-          pip install pytest pytest-asyncio
+          pip install pytest
           python -m pytest tests/integration/test_router_db_protocol.py -v
 
       - name: Stop stack
         if: always()
-        run: docker compose -f docker-compose.local.yml down -v
+        run: docker-compose -f docker-compose.local.yml down -v
