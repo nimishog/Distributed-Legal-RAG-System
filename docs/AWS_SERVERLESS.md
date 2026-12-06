@@ -41,16 +41,65 @@ the real LLM, each request holds its gateway instance for 1–3 s. Real traffic
 at that volume depends on the answer cache, and on OpenAI's rate limits (about
 500 req/s on gpt-4o-mini even at the top usage tier).
 
-Back-pressure comes from `GatewayReservedConcurrency`. Requests above the cap
-get **HTTP 429** immediately, so the stack doesn't queue up and fall over, and
-the cap also limits spend.
+Back-pressure comes from Lambda concurrency: the account quota, and
+optionally `GatewayReservedConcurrency`. Requests above the limit get
+**HTTP 429** immediately instead of queueing up, which also limits spend.
+
+## Lambda concurrency quota
+
+**Why it matters.** "Concurrent executions" (Service Quotas code
+`L-B99A9384`) is the account-wide, per-Region number of Lambda instances that
+can run at once. The documented default is 1,000, but new accounts often
+start much lower, sometimes 10. Every request above the limit is rejected
+with **HTTP 429**. Each question here keeps 5 functions busy at once
+(gateway, router, 3 shards), so 2,000 req/s needs about 350 concurrent
+executions. On top of that, AWS keeps 100 unreserved for every other
+function in the account.
+
+**Check it:**
+```bash
+make aws-quota      # prints "limit  unreserved" and any pending increase requests
+```
+
+**Request an increase.** CLI:
+```bash
+make aws-quota-request QUOTA=1000
+```
+Or use the console: Service Quotas → AWS services → AWS Lambda →
+*Concurrent executions* → *Request increase at account level* → 1000, in
+region **ap-south-1**.
+
+- **Turnaround.** It is often approved automatically within minutes to
+  hours. Brand-new accounts with no billing history may be reviewed by hand
+  or granted less than requested.
+- **If it is reviewed:** reply to the support case with the use case ("load
+  testing a serverless API, 15-minute test at 2,000 req/s, fronted by a
+  reserved-concurrency cap") and the planned date.
+- **Follow-up:** run `make aws-quota` until the request shows `APPROVED` and
+  the limit has changed.
+
+**While you wait, test at what you have.** With no reservation, the whole
+limit is usable. Maximum throughput is roughly `limit ÷ 0.17 s`, where 0.17 s
+is the concurrency-seconds one question uses across all 5 functions. Aim for
+about 70 % of that to leave room for latency spikes. For example:
+
+| Quota | Gateway reservation | Max steady load to test |
+|---|---|---|
+| 10 (new-account default) | 0 (none) | ~40 req/s (`TARGET_RPS=40`) |
+| 400 | 0 or ≤ 300 | ~1,500 req/s |
+| 1,000 | 500 (`make deploy-loadtest`) | 2,000 req/s with headroom |
+
+**Reservations need headroom.** `GatewayReservedConcurrency` (default 0 =
+none) reserves capacity for the gateway and also caps it. AWS rejects a
+reservation that would leave the rest of the account under its unreserved
+minimum, so only set it once `limit − reservation ≥ 100`. That is why it
+defaults to 0, and why a deploy on a low-quota account then works without
+changes.
 
 ## One-time setup
 
-1. **Raise the Lambda concurrency quota.** New accounts often start at **10**
-   concurrent executions. Request at least **1,000** for `ap-south-1`:
-   Service Quotas → AWS Lambda → *Concurrent executions*. Without the increase,
-   the 2,000 req/s test is throttled at 10.
+1. **Raise the Lambda concurrency quota** (see "Lambda concurrency quota"
+   below). Do this first, because approval can take hours to a day.
 2. **Bootstrap stack.** This creates the ECR repositories and the GitHub OIDC
    deploy role, so no AWS keys are stored in GitHub:
    ```bash

@@ -33,6 +33,16 @@ on:
         description: 'Bypass the answer cache (unique questions)'
         type: boolean
         default: true
+      endpoint:
+        description: 'ask = full RAG (mock LLM); search = retrieval only'
+        type: choice
+        options: [ask, search]
+        default: search
+      warmup_rps:
+        description: 'users_10k warm-up rate before ramping (primes Lambda instances)'
+        required: false
+        default: '50'
+        type: string
 
 env:
   K6_VERSION: "0.53.0"
@@ -91,6 +101,8 @@ jobs:
           MAX_VUS: ${{ github.event.inputs.vus }}
           TARGET_RPS: ${{ github.event.inputs.target_rps }}
           UNIQUE: ${{ github.event.inputs.unique }}
+          ENDPOINT: ${{ github.event.inputs.endpoint }}
+          WARMUP_RPS: ${{ github.event.inputs.warmup_rps }}
         # A standard runner (4 vCPU) may not generate a full 2,000 req/s; k6
         # reports dropped_iterations when the generator itself is the limit.
         run: |
@@ -101,6 +113,8 @@ jobs:
             -e MAX_VUS="$MAX_VUS" \
             -e TARGET_RPS="$TARGET_RPS" \
             -e UNIQUE="$UNIQUE" \
+            -e ENDPOINT="$ENDPOINT" \
+            -e WARMUP_RPS="$WARMUP_RPS" \
             k6-load-test.js
 
       - name: Upload Results

@@ -47,12 +47,14 @@ Parameters:
     Default: https://distributed-legal-rag.vercel.app
   GatewayReservedConcurrency:
     Type: Number
-    Default: 50
-    MinValue: 1
+    Default: 0
+    MinValue: 0
     Description: >
-      Hard cap on concurrent gateway instances. Requests above it get HTTP 429
-      instead of unbounded spend. Use ~400-600 for the 2,000 QPS load test
-      (needs the account concurrency quota raised first).
+      Reserved (and maximum) concurrent gateway instances; 0 = no reservation,
+      so the account's concurrency quota is the only cap. A reservation must
+      leave the account's minimum unreserved concurrency (100 on a standard
+      account) for the router and shards, so it only works once the quota is
+      raised -- e.g. 500 needs a quota of at least 600 (`make aws-quota`).
   BudgetEmail:
     Type: String
     Default: ""
@@ -63,6 +65,7 @@ Parameters:
 
 Conditions:
   IsProd: !Equals [!Ref Stage, prod]
+  ReserveGatewayConcurrency: !Not [!Equals [!Ref GatewayReservedConcurrency, 0]]
   CreateBudget: !And
     - !Condition IsProd
     - !Not [!Equals [!Ref BudgetEmail, ""]]
@@ -213,7 +216,10 @@ Resources:
       # 1,769 MB = 1 full vCPU; 1,024 MB is enough for ~15 ms ONNX embeddings.
       MemorySize: 1024
       Timeout: 30
-      ReservedConcurrentExecutions: !Ref GatewayReservedConcurrency
+      ReservedConcurrentExecutions: !If
+        - ReserveGatewayConcurrency
+        - !Ref GatewayReservedConcurrency
+        - !Ref AWS::NoValue
       Environment:
         Variables:
           SEARCH_BACKEND: lambda

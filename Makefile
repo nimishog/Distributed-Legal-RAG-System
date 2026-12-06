@@ -4,7 +4,8 @@
 # ==========================================
 
 .PHONY: help build up down logs test test-cpp test-py test-frontend ingest health prometheus grafana deploy-local clean prune \
-        shards build-serverless serverless-up serverless-health sam-validate deploy-loadtest load-test-10k eval
+        shards build-serverless serverless-up serverless-health sam-validate deploy-loadtest load-test-10k eval \
+        aws-quota aws-quota-request
 
 # Default target
 help:
@@ -38,6 +39,8 @@ help:
 	@echo "  make build-serverless  - Build the C++ router/shard Lambda image"
 	@echo "  make serverless-up     - Run the Lambda images locally (parity check, gateway on :8001)"
 	@echo "  make sam-validate      - Validate infra/template.yaml (needs AWS SAM CLI)"
+	@echo "  make aws-quota         - Show the Lambda concurrency quota and pending increase requests"
+	@echo "  make aws-quota-request - Request a Lambda concurrency quota of QUOTA (default 1000)"
 	@echo "  make deploy-loadtest   - Deploy the isolated mock-LLM loadtest stack (needs AWS creds)"
 	@echo ""
 	@echo "Benchmarks:"
@@ -45,7 +48,7 @@ help:
 	@echo ""
 	@echo "Load Testing (run from a dedicated load generator, not the host running the stack):"
 	@echo "  make load-test      - k6 smoke test against the local stack"
-	@echo "  make load-test-10k  - 2,000 req/s (10k users / 5 s) against URL=<gateway url>"
+	@echo "  make load-test-10k  - 2,000 req/s (10k users / 5 s) against URL=<gateway url> [ENDPOINT=search|ask]"
 	@echo ""
 	@echo "Production Deployment:"
 	@echo "  make deploy-local   - Deploy to local Docker (simulate prod)"
@@ -64,6 +67,8 @@ FRONTEND_DIR := frontend
 # Standalone docker-compose v2 binary.
 DOCKER_COMPOSE := docker-compose
 AWS_REGION ?= ap-south-1
+# Reserved gateway concurrency for the loadtest stack (needs quota >= this + 100).
+LOADTEST_CONCURRENCY ?= 500
 
 # ==========================================
 # Local Development
@@ -147,7 +152,7 @@ load-test:
 
 load-test-10k:
 	@test -n "$(URL)" || { echo "usage: make load-test-10k URL=<loadtest stack GatewayUrl>"; exit 1; }
-	k6 run -e SCENARIO=users_10k -e UNIQUE=true -e BASE_URL=$(URL) $(K6_SCRIPT)
+	k6 run -e SCENARIO=users_10k -e UNIQUE=true -e ENDPOINT=$(or $(ENDPOINT),search) -e BASE_URL=$(URL) $(K6_SCRIPT)
 
 # ==========================================
 # Benchmarks
@@ -191,8 +196,27 @@ sam-validate:
 	sam validate --lint -t infra/template.yaml
 
 deploy-loadtest:
-	@echo "Deploys via GitHub Actions: mock LLM, cache off, gateway concurrency cap 500"
-	gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f answer_cache=off -f gateway_reserved_concurrency=500
+	@echo "Deploys via GitHub Actions: mock LLM, cache off, gateway concurrency $(LOADTEST_CONCURRENCY)"
+	gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f answer_cache=off -f gateway_reserved_concurrency=$(LOADTEST_CONCURRENCY)
+
+# Lambda "Concurrent executions" quota (Service Quotas code L-B99A9384).
+# New accounts can start far below the 1,000 default; the 2,000 req/s test
+# needs ~350 concurrent executions, plus 100 that AWS keeps unreserved.
+LAMBDA_QUOTA_CODE := L-B99A9384
+QUOTA ?= 1000
+
+aws-quota:
+	@echo "Account concurrency (limit, unreserved):"
+	@aws lambda get-account-settings --region $(AWS_REGION) \
+	  --query 'AccountLimit.[ConcurrentExecutions,UnreservedConcurrentExecutions]' --output text
+	@echo "Quota increase requests:"
+	@aws service-quotas list-requested-service-quota-change-history-by-quota --region $(AWS_REGION) \
+	  --service-code lambda --quota-code $(LAMBDA_QUOTA_CODE) \
+	  --query 'RequestedQuotas[].[Created,DesiredValue,Status]' --output text
+
+aws-quota-request:
+	aws service-quotas request-service-quota-increase --region $(AWS_REGION) \
+	  --service-code lambda --quota-code $(LAMBDA_QUOTA_CODE) --desired-value $(QUOTA)
 
 # ==========================================
 # Production Simulation (Local)

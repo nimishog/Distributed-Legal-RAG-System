@@ -13,10 +13,21 @@
 // cache and exercise embedding + sharded search. Without it, the test mostly
 // measures cache hits (which is also worth knowing).
 //
+// ENDPOINT=search targets POST /api/search (embedding + sharded search, no
+// LLM) -- the right endpoint for a "retrieval throughput" number.
+// ENDPOINT=ask (default) targets POST /api/ask (full RAG, mock LLM in the
+// loadtest stack).
+//
+// users_10k runs in phases: warmup (low rate, primes Lambda instances) ->
+// ramp -> steady (held at TARGET_RPS) -> rampdown. Every request is tagged
+// with its phase; pass/fail thresholds apply to the STEADY phase only, while
+// warmup and ramp latencies (cold starts) are reported as separate numbers.
+//
 // The default scenario is the small, safe "smoke" run.
 // ==========================================
 
 import http from 'k6/http';
+import exec from 'k6/execution';
 import { check, sleep, group } from 'k6';
 import { Rate, Trend, Counter } from 'k6/metrics';
 import { SharedArray } from 'k6/data';
@@ -30,6 +41,42 @@ const BASE_URL = __ENV.BASE_URL || 'http://localhost:8000';
 const SCENARIO = __ENV.SCENARIO || 'smoke';
 const UNIQUE = (__ENV.UNIQUE || 'false') === 'true';
 const TARGET_RPS = Number(__ENV.TARGET_RPS || 2000);
+const ENDPOINT = __ENV.ENDPOINT || 'ask';
+const SEARCH_TOP_K = Number(__ENV.SEARCH_TOP_K || 10);
+if (!['ask', 'search'].includes(ENDPOINT)) {
+  throw new Error(`Unknown ENDPOINT: ${ENDPOINT} (expected ask or search)`);
+}
+
+// users_10k phases (durations accept s/m/h suffixes).
+const WARMUP_RPS = Number(__ENV.WARMUP_RPS || 50);
+const WARMUP_DURATION = __ENV.WARMUP_DURATION || '2m';
+const RAMP_DURATION = __ENV.RAMP_DURATION || '5m';
+const HOLD_DURATION = __ENV.HOLD_DURATION || '10m';
+const RAMPDOWN_DURATION = __ENV.RAMPDOWN_DURATION || '2m';
+
+function durationMs(text) {
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(String(text).trim());
+  if (!m) throw new Error(`Bad duration: ${text}`);
+  const unit = { ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2]];
+  return Number(m[1]) * unit;
+}
+
+// Phase boundaries in ms since the scenario started.
+const PHASE_ENDS = (() => {
+  const warmup = durationMs(WARMUP_DURATION);
+  const ramp = warmup + durationMs(RAMP_DURATION);
+  const steady = ramp + durationMs(HOLD_DURATION);
+  return { warmup, ramp, steady };
+})();
+
+function currentPhase() {
+  if (SCENARIO !== 'users_10k') return 'all';
+  const elapsed = Date.now() - exec.scenario.startTime;
+  if (elapsed < PHASE_ENDS.warmup) return 'warmup';
+  if (elapsed < PHASE_ENDS.ramp) return 'ramp';
+  if (elapsed < PHASE_ENDS.steady) return 'steady';
+  return 'rampdown';
+}
 
 const MAX_VUS = Number(__ENV.MAX_VUS || 10000);
 const SOAK_VUS = Number(__ENV.SOAK_VUS || 1000);
@@ -68,6 +115,7 @@ const errorRate = new Rate('errors');
 const requestDuration = new Trend('request_duration');
 const searchLatency = new Trend('search_latency');
 const llmLatency = new Trend('llm_latency');
+const embedLatency = new Trend('embed_latency');
 const totalRequests = new Counter('total_requests');
 const successfulRequests = new Counter('successful_requests');
 const emptyResults = new Rate('empty_results');
@@ -109,9 +157,10 @@ const SCENARIOS = {
     preAllocatedVUs: Number(__ENV.PREALLOCATED_VUS || 2000),
     maxVUs: MAX_VUS,
     stages: [
-      { duration: '5m', target: TARGET_RPS },
-      { duration: '10m', target: TARGET_RPS },
-      { duration: '2m', target: 0 },
+      { duration: WARMUP_DURATION, target: WARMUP_RPS },   // warmup: prime instances
+      { duration: RAMP_DURATION, target: TARGET_RPS },     // ramp
+      { duration: HOLD_DURATION, target: TARGET_RPS },     // steady (thresholds apply here)
+      { duration: RAMPDOWN_DURATION, target: 0 },          // rampdown
     ],
   },
   ramp_10k: {
@@ -145,18 +194,40 @@ if (!SCENARIOS[SCENARIO]) {
   throw new Error(`Unknown SCENARIO: ${SCENARIO}`);
 }
 
+// Pass/fail thresholds. For users_10k they apply to the steady phase only;
+// warmup/ramp get lenient "report-only" thresholds so k6 still prints their
+// latencies (cold starts) as separate rows in the summary.
+function buildThresholds() {
+  if (SCENARIO !== 'users_10k') {
+    return {
+      'http_req_duration': [`p(95)<${P95_THRESHOLD}`],
+      'errors': [`rate<${ERROR_RATE_THRESHOLD}`],
+      'http_req_failed': [`rate<${ERROR_RATE_THRESHOLD}`],
+      'checks': ['rate>0.99'],
+      'empty_results': ['rate<0.10'],
+      'throttled': ['rate<0.01'],
+    };
+  }
+  const reportOnly = `p(95)<${REQUEST_TIMEOUT_MS}`;
+  return {
+    'http_req_duration{phase:steady}': [`p(95)<${P95_THRESHOLD}`],
+    'http_req_failed{phase:steady}': [`rate<${ERROR_RATE_THRESHOLD}`],
+    'errors{phase:steady}': [`rate<${ERROR_RATE_THRESHOLD}`],
+    'throttled{phase:steady}': ['rate<0.01'],
+    'checks{phase:steady}': ['rate>0.99'],
+    'empty_results{phase:steady}': ['rate<0.10'],
+    'http_req_duration{phase:warmup}': [reportOnly],
+    'http_req_duration{phase:ramp}': [reportOnly],
+    'errors{phase:ramp}': ['rate<1'],
+    'throttled{phase:ramp}': ['rate<1'],
+  };
+}
+
 export const options = {
   scenarios: {
     [SCENARIO]: SCENARIOS[SCENARIO],
   },
-  thresholds: {
-    'http_req_duration': [`p(95)<${P95_THRESHOLD}`],
-    'errors': [`rate<${ERROR_RATE_THRESHOLD}`],
-    'http_req_failed': [`rate<${ERROR_RATE_THRESHOLD}`],
-    'checks': ['rate>0.99'],
-    'empty_results': ['rate<0.10'],
-    'throttled': ['rate<0.01'],
-  },
+  thresholds: buildThresholds(),
   summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'],
 };
 
@@ -175,56 +246,74 @@ function buildHeaders() {
   return h;
 }
 
+function parseBody(res) {
+  try {
+    return res.body ? JSON.parse(res.body) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function askRequest(question, params, tags) {
+  const payload = JSON.stringify({ question, top_k: 5, include_citations: true });
+  const res = http.post(`${BASE_URL}/api/ask`, payload, params);
+  const body = parseBody(res);
+  const success = check(res, {
+    'status is 200': (r) => r.status === 200,
+    'has answer': () => body && typeof body.answer === 'string' && body.answer.length > 0,
+    'has citations array': () => body && Array.isArray(body.citations),
+    'response within timeout': (r) => r.timings.duration < REQUEST_TIMEOUT_MS,
+    'has search_results_count': () => body && typeof body.search_results_count === 'number',
+  }, tags);
+  if (body && typeof body.cached === 'boolean') cacheHits.add(body.cached, tags);
+  if (success) {
+    if (body.search_latency_ms) searchLatency.add(body.search_latency_ms, tags);
+    if (body.llm_latency_ms) llmLatency.add(body.llm_latency_ms, tags);
+    emptyResults.add(body.search_results_count === 0, tags);
+  }
+  return { res, body, success };
+}
+
+function searchRequest(question, params, tags) {
+  const payload = JSON.stringify({ question, top_k: SEARCH_TOP_K });
+  const res = http.post(`${BASE_URL}/api/search`, payload, params);
+  const body = parseBody(res);
+  const success = check(res, {
+    'status is 200': (r) => r.status === 200,
+    'has results array': () => body && Array.isArray(body.results),
+    'response within timeout': (r) => r.timings.duration < REQUEST_TIMEOUT_MS,
+  }, tags);
+  if (success) {
+    if (typeof body.search_latency_ms === 'number') searchLatency.add(body.search_latency_ms, tags);
+    if (typeof body.embed_latency_ms === 'number') embedLatency.add(body.embed_latency_ms, tags);
+    emptyResults.add(body.results.length === 0, tags);
+  }
+  return { res, body, success };
+}
+
 export default function () {
   const question = getRandomQuestion();
+  const tags = { phase: currentPhase(), endpoint: ENDPOINT };
 
-  group('Legal RAG Query', function () {
-    const payload = JSON.stringify({
-      question: question,
-      top_k: 5,
-      include_citations: true
-    });
-
+  group(ENDPOINT === 'search' ? 'Legal RAG Search' : 'Legal RAG Query', function () {
     const params = {
       headers: buildHeaders(),
       timeout: `${REQUEST_TIMEOUT_MS}ms`,
+      tags,
     };
+    const { res, success } = ENDPOINT === 'search'
+      ? searchRequest(question, params, tags)
+      : askRequest(question, params, tags);
 
-    const res = http.post(`${BASE_URL}/api/ask`, payload, params);
-
-    requestDuration.add(res.timings.duration);
-    totalRequests.add(1);
-
-    let body = null;
-    try {
-      body = res.body ? JSON.parse(res.body) : null;
-    } catch (e) {
-      body = null;
-    }
-
-    const success = check(res, {
-      'status is 200': (r) => r.status === 200,
-      'has answer': () => body && typeof body.answer === 'string' && body.answer.length > 0,
-      'has citations array': () => body && Array.isArray(body.citations),
-      'response within timeout': (r) => r.timings.duration < REQUEST_TIMEOUT_MS,
-      'has search_results_count': () => body && typeof body.search_results_count === 'number',
-    });
-
-    errorRate.add(!success);
-    throttled.add(res.status === 429 || res.status === 503);
-    if (body && typeof body.cached === 'boolean') cacheHits.add(body.cached);
+    requestDuration.add(res.timings.duration, tags);
+    totalRequests.add(1, tags);
+    errorRate.add(!success, tags);
+    throttled.add(res.status === 429 || res.status === 503, tags);
 
     if (success) {
-      successfulRequests.add(1);
-      if (body && body.search_latency_ms) searchLatency.add(body.search_latency_ms);
-      if (body && body.llm_latency_ms) llmLatency.add(body.llm_latency_ms);
-      if (body && Array.isArray(body.citations)) {
-        emptyResults.add(body.citations.length === 0);
-      }
-    } else {
-      if (res.status !== 200 && Math.random() < 0.01) {
-        console.error(`Request failed: ${res.status} - ${String(res.body).substring(0, 200)}`);
-      }
+      successfulRequests.add(1, tags);
+    } else if (res.status !== 200 && Math.random() < 0.01) {
+      console.error(`Request failed (${tags.phase}): ${res.status} - ${String(res.body).substring(0, 200)}`);
     }
   });
 
@@ -236,7 +325,11 @@ export default function () {
 
 export function setup() {
   console.log(`Starting load test against: ${BASE_URL}`);
-  console.log(`Scenario: ${SCENARIO}`);
+  console.log(`Scenario: ${SCENARIO} | endpoint: /api/${ENDPOINT} | unique questions: ${UNIQUE}`);
+  if (SCENARIO === 'users_10k') {
+    console.log(`Phases: warmup ${WARMUP_DURATION} @ ${WARMUP_RPS}/s -> ramp ${RAMP_DURATION} -> ` +
+                `steady ${HOLD_DURATION} @ ${TARGET_RPS}/s -> rampdown ${RAMPDOWN_DURATION}`);
+  }
   console.log(`MAX_VUS: ${MAX_VUS}`);
 
   if (SCENARIO === 'users_10k' || SCENARIO === 'ramp_10k') {
