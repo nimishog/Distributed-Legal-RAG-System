@@ -1,0 +1,157 @@
+# Serverless deployment (AWS Lambda, scales to zero)
+
+Production runs entirely on AWS Lambda in `ap-south-1`. Nothing is billed for
+compute while there is no traffic; only storage (S3 snapshots, DynamoDB cache
+items, ECR images, 7-day logs) costs anything at idle.
+
+```
+Vercel SPA ──HTTPS──▶ Lambda Function URL
+  gateway Lambda   (api_gateway image: FastAPI + Lambda Web Adapter)
+    1. answer cache: in-process LRU → DynamoDB (on-demand, TTL)
+    2. ONNX all-MiniLM-L6-v2 query embedding (fastembed, no torch)
+    3. lambda:Invoke router  ──▶  router Lambda (C++, ROLE=router)
+                                    parallel Invoke → shard-0 / shard-1 / shard-2
+                                    (C++, ROLE=shard, snapshots in memory)
+    4. OpenAI gpt-4o-mini (or LLM_MODE=mock) → cache complete answers
+```
+
+* **Sharding.** Each chunk is stored on 2 of the 3 shards, placed by
+  consistent hashing (SHA-256, 50 virtual nodes). The ring is the same one
+  the TCP router uses. Search fans out to every shard, dedupes by id and
+  returns the top-k. If one shard fails, the data is still fully covered by
+  replicas and the response is flagged `partial`.
+* **Writes.** In this mode the corpus can't be modified in place. The
+  ingestion workflow builds a new versioned set of shard snapshots, uploads it
+  to S3 and points the stack at that version. Lambda instances started after
+  the switch load the new snapshots. The answer cache is keyed by corpus
+  version, so cached answers from the old corpus are not reused.
+* **Local stack.** It is unchanged: `docker-compose.local.yml` still runs the
+  TCP router, database nodes and PostgreSQL/pgvector.
+
+## Capacity: 10,000 users × 1 query / 5 s = 2,000 req/s
+
+| Function | Memory | Warm latency | Concurrency at 2,000 req/s |
+|---|---|---|---|
+| gateway | 1024 MB | ~60–80 ms (embed ~15, router ~35, DynamoDB ~10) | ~160 |
+| router | 256 MB | ~30–40 ms | ~80 |
+| shard ×3 | 512 MB | ~5–10 ms | ~20 each |
+
+These figures assume `LLM_MODE=mock` and requests that miss the cache. With
+the real LLM, each request holds its gateway instance for 1–3 s. Real traffic
+at that volume depends on the answer cache, and on OpenAI's rate limits (about
+500 req/s on gpt-4o-mini even at the top usage tier).
+
+Back-pressure comes from `GatewayReservedConcurrency`. Requests above the cap
+get **HTTP 429** immediately, so the stack doesn't queue up and fall over, and
+the cap also limits spend.
+
+## One-time setup
+
+1. **Raise the Lambda concurrency quota.** New accounts often start at **10**
+   concurrent executions. Request at least **1,000** for `ap-south-1`:
+   Service Quotas → AWS Lambda → *Concurrent executions*. Without the increase,
+   the 2,000 req/s test is throttled at 10.
+2. **Bootstrap stack.** This creates the ECR repositories and the GitHub OIDC
+   deploy role, so no AWS keys are stored in GitHub:
+   ```bash
+   aws cloudformation deploy --region ap-south-1 \
+     --template-file infra/bootstrap.yaml --stack-name legal-rag-bootstrap \
+     --capabilities CAPABILITY_NAMED_IAM \
+     --parameter-overrides GitHubRepo=<owner>/<repo>
+   # If token.actions.githubusercontent.com already exists in the account:
+   #   add CreateOidcProvider=false
+   ```
+3. **Repository settings** (GitHub → Settings → Secrets and variables → Actions):
+   * secret `AWS_DEPLOY_ROLE_ARN`: the `DeployRoleArn` output of the bootstrap stack
+   * secret `BUDGET_EMAIL` (optional): address for the monthly budget alert
+   * variable `CORS_ORIGIN` (optional): defaults to `https://distributed-legal-rag.vercel.app`
+4. **OpenAI key** (stored as an SSM SecureString; the standard tier is free):
+   ```bash
+   aws ssm put-parameter --region ap-south-1 --type SecureString \
+     --name /legal-rag/openai_api_key --value 'sk-...'
+   ```
+   Also set a monthly hard usage limit in the OpenAI dashboard.
+
+## Deploy
+
+* **prod.** Every push to `main` runs `Tests`. Only when it succeeds,
+  `Deploy (serverless)` builds both images, pushes them to ECR and runs
+  `sam deploy`.
+* **loadtest.** This is an isolated copy with the mock LLM and a higher
+  concurrency cap. It costs nothing while idle:
+  ```bash
+  gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f gateway_reserved_concurrency=500
+  ```
+
+## Ingest (publish a corpus version)
+
+```bash
+gh workflow run ingest.yml -f stage=prod -f max_chunks=10000
+```
+
+The workflow runs fetch → chunk → embed on the GitHub runner, builds the 3
+shard snapshots with `shard_builder`, uploads them to
+`s3://<bucket>/corpus/<version>/`, then updates the stack's `CorpusVersion`.
+
+A new stack returns `503` from `/health` until its first ingestion has run.
+
+## Frontend
+
+On Vercel, set `VITE_API_URL` to the `GatewayUrl` output of `legal-rag-prod`,
+then redeploy.
+
+## Load test (2,000 req/s)
+
+Run it against the **loadtest** stack from a machine with spare CPU and
+bandwidth: a beefy VM, or `load-test.yml` on GitHub Actions. Don't run it from
+the machine that runs the local stack.
+
+```bash
+k6 run -e SCENARIO=users_10k -e UNIQUE=true -e BASE_URL=<loadtest GatewayUrl> k6-load-test.js
+```
+
+* `UNIQUE=true` defeats the answer cache, so the full embed + search path is
+  exercised.
+* Pass criteria: 2,000 req/s sustained, < 1 % errors and throttles, p95 < 800 ms.
+* If k6 reports `dropped_iterations`, the load generator itself was the
+  bottleneck.
+
+A 15-minute run costs roughly **$5**:
+* ~1.8M requests per function plus GB-seconds;
+* DynamoDB reads ≈ $0.50;
+* logs < $0.50.
+
+Check Cost Explorer the next day.
+
+## Cost guardrails
+
+* **Budget alert:** sends email at 80 % of actual spend and 100 % of
+  forecast. Created by the prod stack when `BUDGET_EMAIL` is set.
+* **Kill switch:** throttles all traffic instantly. Undo by redeploying.
+  ```bash
+  aws lambda put-function-concurrency --region ap-south-1 \
+    --function-name legal-rag-prod-gateway --reserved-concurrent-executions 0
+  ```
+* **Logs:** 7-day retention; prod logs at WARNING level.
+
+## Teardown
+
+```bash
+aws cloudformation delete-stack --stack-name legal-rag-loadtest
+aws cloudformation delete-stack --stack-name legal-rag-prod
+# The corpus bucket is retained on purpose; empty and delete it by hand:
+aws s3 rm --recursive s3://<bucket> && aws s3 rb s3://<bucket>
+```
+
+## Retiring the old EC2 deployment (one time, after cutover)
+
+Do these steps only after the Lambda stack serves traffic and Vercel points
+at it. They delete resources, so double-check the IDs.
+
+1. Terminate the EC2 instance created by `deployment/aws_setup.sh`.
+2. Release any Elastic IP (it is billed even when detached).
+3. Delete leftover EBS volumes and snapshots.
+4. Delete the security group, route table, subnets, internet gateway and VPC.
+5. Remove the EC2-only files from the repository: `docker-compose.prod.yml`,
+   `nginx.conf`, `deploy.sh`, `deployment/aws_setup.sh`,
+   `deployment/certbot-renew.sh`.

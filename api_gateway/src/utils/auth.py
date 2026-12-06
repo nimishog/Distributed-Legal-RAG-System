@@ -14,7 +14,7 @@ API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
 class APIKeyAuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, excluded_paths: list[str] = None):
         super().__init__(app)
-        self.excluded_paths = excluded_paths or ["/health", "/system-health", "/metrics", "/docs", "/openapi.json", "/redoc", "/"]
+        self.excluded_paths = excluded_paths or ["/health", "/ready", "/system-health", "/metrics", "/docs", "/openapi.json", "/redoc", "/"]
         self.settings = get_settings()
 
     async def dispatch(self, request: Request, call_next):

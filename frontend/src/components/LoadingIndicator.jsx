@@ -92,8 +92,7 @@ function LoadingIndicator({ message = 'Searching legal documents...' }) {
   const steps = [
     { key: 'embed', label: 'Embedding query...', icon: '🧠' },
     { key: 'search', label: 'Searching vector database...', icon: '🔍' },
-    { key: 'rerank', label: 'Ranking results...', icon: '📊' },
-    { key: 'generate', label: 'Generating answer with GPT-4o-mini...', icon: '✨' },
+    { key: 'generate', label: 'Generating answer...', icon: '✨' },
   ];
 
   return (

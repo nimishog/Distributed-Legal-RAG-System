@@ -23,6 +23,7 @@ struct UpstreamConnection {
     std::chrono::steady_clock::time_point last_used;
     bool in_use = false;
     bool valid = false;
+    bool reused = false;  // true when acquired with an already-open socket
 };
 
 struct ResolvedEndpoint {
@@ -69,6 +70,8 @@ public:
 
     void start();
     void stop();
+    // Safe to call from a signal handler: makes start() return.
+    void request_stop();
 
 private:
     void run_accept_loop();
@@ -76,7 +79,6 @@ private:
     void health_check_loop();
     void handle_client(int client_fd);
     void handle_http_client(int client_fd);
-    bool peek_http_request(int fd);
     bool read_http_request(int fd, std::string& payload);
     bool read_frame(int fd, std::string& payload);
     bool write_frame(int fd, const std::string& payload);
@@ -90,13 +92,16 @@ private:
     bool handle_write(const nlohmann::json& req, const std::string& raw_request, std::string& response);
     bool handle_delete(const std::string& raw_request, std::string& response);
 
+    static std::string request_digest(const std::string& request);
+    void prune_request_cache_locked(std::chrono::steady_clock::time_point now);
+
     std::optional<ResolvedEndpoint> resolve_hostname(const std::string& hostname);
     struct sockaddr_in create_sockaddr(const ResolvedEndpoint& endpoint);
 
     int port_;
     int http_port_;
-    int server_fd_;
-    int http_server_fd_;
+    std::atomic<int> server_fd_;
+    std::atomic<int> http_server_fd_;
     HashRing hash_ring_;
     std::atomic<bool> running_;
 
@@ -113,7 +118,13 @@ private:
     std::thread health_thread_;
     std::thread http_thread_;
     const std::chrono::seconds health_interval_{10};
-    const std::chrono::seconds idle_timeout_{60};  // 60 seconds idle timeout
+    // Must stay below the shard's 30 s idle timeout so the router never
+    // reuses a socket the shard has already closed.
+    const std::chrono::seconds idle_timeout_{20};
+    // How long an idle client connection may hold a worker thread.
+    std::chrono::seconds client_idle_timeout_{30};
+    std::mutex stop_mutex_;
+    std::condition_variable stop_cv_;
     const std::chrono::seconds shutdown_timeout_{30};  // 30 seconds graceful shutdown timeout
     std::atomic<int> in_flight_requests_{0};
 
@@ -124,6 +135,7 @@ private:
     };
     std::mutex dedup_mutex_;
     std::unordered_map<std::string, RequestCacheEntry> request_cache_;
+    std::chrono::steady_clock::time_point last_cache_prune_{};
     const std::chrono::seconds dedup_ttl_{5};  // 5 second TTL for deduplication
 };
 

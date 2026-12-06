@@ -13,17 +13,46 @@ def read_secret(secret_name: str) -> str:
 
 
 class Settings(BaseSettings):
+    # --- Search backend -------------------------------------------------
+    # "tcp":    C++ router over the length-prefixed TCP protocol (local stack)
+    # "lambda": router Lambda via lambda:Invoke (serverless deployment)
+    search_backend: str = Field(default="tcp", alias="SEARCH_BACKEND")
+
     router_host: str = Field(default="cpp_router", alias="ROUTER_HOST")
     router_port: int = Field(default=8080, alias="ROUTER_PORT")
-    router_pool_size: int = Field(default=50, alias="ROUTER_POOL_SIZE")
+    # Per uvicorn worker. Keep workers x pool below the router's worker
+    # threads: every open connection pins one router thread.
+    router_pool_size: int = Field(default=32, alias="ROUTER_POOL_SIZE")
+    # Must be below the router's ROUTER_CLIENT_IDLE_TIMEOUT (30 s) so we never
+    # reuse a connection the router already closed.
+    router_max_idle_seconds: float = Field(default=20.0, alias="ROUTER_MAX_IDLE_SECONDS")
+    router_request_timeout: float = Field(default=10.0, alias="ROUTER_REQUEST_TIMEOUT")
 
+    router_function_name: str = Field(default="", alias="ROUTER_FUNCTION_NAME")
+    router_invoke_timeout: float = Field(default=5.0, alias="ROUTER_INVOKE_TIMEOUT")
+    # Local parity testing only: Lambda Runtime Interface Emulator URL.
+    router_lambda_endpoint: str = Field(default="", alias="ROUTER_LAMBDA_ENDPOINT")
+    aws_region: str = Field(default="ap-south-1", alias="AWS_REGION")
+
+    # --- LLM --------------------------------------------------------------
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
+    # SSM SecureString holding the key (serverless deployment).
+    openai_api_key_ssm_param: str = Field(default="", alias="OPENAI_API_KEY_SSM_PARAM")
     openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
     openai_max_tokens: int = Field(default=500, alias="OPENAI_MAX_TOKENS")
     openai_temperature: float = Field(default=0.1, alias="OPENAI_TEMPERATURE")
+    openai_timeout: float = Field(default=20.0, alias="OPENAI_TIMEOUT")
 
     llm_mode: str = Field(default="openai", alias="LLM_MODE")
 
+    # --- Answer cache -----------------------------------------------------
+    answer_cache: str = Field(default="on", alias="ANSWER_CACHE")  # on | off
+    answer_cache_table: str = Field(default="", alias="ANSWER_CACHE_TABLE")  # empty = in-process only
+    answer_cache_ttl_seconds: int = Field(default=7 * 24 * 3600, alias="ANSWER_CACHE_TTL_SECONDS")
+    answer_cache_lru_size: int = Field(default=1000, alias="ANSWER_CACHE_LRU_SIZE")
+    corpus_version: str = Field(default="local", alias="CORPUS_VERSION")
+
+    # --- Server -------------------------------------------------------------
     api_host: str = Field(default="0.0.0.0", alias="API_HOST")
     api_port: int = Field(default=8000, alias="API_PORT")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
@@ -32,16 +61,26 @@ class Settings(BaseSettings):
         default="sentence-transformers/all-MiniLM-L6-v2",
         alias="EMBEDDING_MODEL"
     )
-    embedding_device: str = Field(default="cpu", alias="EMBEDDING_DEVICE")
 
-    rate_limit_concurrent: int = Field(default=100, alias="RATE_LIMIT_CONCURRENT")
+    # Max concurrent /api/ask requests doing embed+search+LLM per worker.
+    rate_limit_concurrent: int = Field(default=64, alias="RATE_LIMIT_CONCURRENT")
+    # How long a request may wait for a slot before failing fast with 503.
+    queue_timeout_seconds: float = Field(default=5.0, alias="QUEUE_TIMEOUT_SECONDS")
+    # How long a backend health result is reused by /health.
+    health_cache_seconds: float = Field(default=10.0, alias="HEALTH_CACHE_SECONDS")
 
+    # "app": FastAPI CORSMiddleware (local). "none": CORS is handled in front
+    # of the app (Lambda Function URL CORS config) -- enabling both would send
+    # duplicate Access-Control-* headers, which browsers reject.
+    cors_mode: str = Field(default="app", alias="CORS_MODE")
     cors_origins: list[str] = Field(
-        default_factory=lambda: ["http://localhost:5173", "https://nimish-legal-rag.duckdns.org"],
+        default_factory=lambda: ["http://localhost:5173", "https://distributed-legal-rag.vercel.app"],
         alias="CORS_ORIGINS"
     )
     cors_allow_credentials: bool = Field(default=False, alias="CORS_ALLOW_CREDENTIALS")
     cors_origin_regex: str = Field(default="", alias="CORS_ORIGIN_REGEX")
+
+    expose_system_health: bool = Field(default=True, alias="EXPOSE_SYSTEM_HEALTH")
 
     api_key: str = Field(default="", alias="API_KEY")
 

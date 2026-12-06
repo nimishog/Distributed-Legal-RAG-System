@@ -33,6 +33,7 @@ class AskResponse(BaseModel):
     model: str
     partial: bool = False
     search_results_count: int = 0
+    cached: bool = False
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 

@@ -1,8 +1,17 @@
 # ==========================================
-# Local Development Stack - Real sharding
-# Tuned for 10,000 VU k6 stress test on 32 GB RAM host.
+# Local Development Stack - Real sharding (TCP mode)
 # Each cpp_database shard owns its own PostgreSQL instance.
-# Usage: docker compose -f docker-compose.local.yml up -d
+# Usage: docker-compose -f docker-compose.local.yml up -d
+#
+# Sizing rule: every hop keeps (open connections) <= (server threads), because
+# the C++ router and db nodes dedicate one thread per open connection:
+#   api  6 workers x ROUTER_POOL_SIZE 32 = 192  <  router ROUTER_WORKER_THREADS 256
+#   router ROUTER_POOL_SIZE 48 per shard        <  db DB_WORKER_THREADS 64
+#   db DB_POOL_SIZE 16 per shard x 3            << postgres max_connections 300
+#
+# Profile "serverless" runs the Lambda images locally (Runtime Interface
+# Emulator) against shard snapshots built with `make shards`, for parity
+# checks of the AWS deployment: docker-compose --profile serverless up -d
 # ==========================================
 
 services:
@@ -92,9 +101,9 @@ services:
       DB_PASSWORD: localdev
       DB_SHARD_ID: 0
       SERVER_PORT: 8081
-      DB_WORKER_THREADS: 256
-      DB_POOL_SIZE: 256
-      DB_MAX_QUEUE: 50000
+      DB_WORKER_THREADS: 64
+      DB_POOL_SIZE: 16
+      DB_MAX_QUEUE: 1000
     ports:
       - "8081:8081"
     depends_on:
@@ -120,9 +129,9 @@ services:
       DB_PASSWORD: localdev
       DB_SHARD_ID: 1
       SERVER_PORT: 8081
-      DB_WORKER_THREADS: 256
-      DB_POOL_SIZE: 256
-      DB_MAX_QUEUE: 50000
+      DB_WORKER_THREADS: 64
+      DB_POOL_SIZE: 16
+      DB_MAX_QUEUE: 1000
     ports:
       - "8082:8081"
     depends_on:
@@ -148,9 +157,9 @@ services:
       DB_PASSWORD: localdev
       DB_SHARD_ID: 2
       SERVER_PORT: 8081
-      DB_WORKER_THREADS: 256
-      DB_POOL_SIZE: 256
-      DB_MAX_QUEUE: 50000
+      DB_WORKER_THREADS: 64
+      DB_POOL_SIZE: 16
+      DB_MAX_QUEUE: 1000
     ports:
       - "8083:8081"
     depends_on:
@@ -171,9 +180,10 @@ services:
       - DB_NODES=cpp_database_0:8081,cpp_database_1:8081,cpp_database_2:8081
       - ROUTER_PORT=8080
       - ROUTER_HTTP_PORT=8084
-      - ROUTER_WORKER_THREADS=512
-      - ROUTER_MAX_QUEUE=50000
-      - ROUTER_POOL_SIZE=1000
+      - ROUTER_WORKER_THREADS=256
+      - ROUTER_MAX_QUEUE=1000
+      - ROUTER_POOL_SIZE=48
+      - ROUTER_CLIENT_IDLE_TIMEOUT=30
     ports:
       - "8080:8080"
       - "18084:8084"
@@ -195,17 +205,20 @@ services:
 
   api_gateway:
     build:
-      context: ./api_gateway
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: api_gateway/Dockerfile
     container_name: legal-rag-api
     environment:
       - ROUTER_HOST=cpp_router
       - ROUTER_PORT=8080
+      - SEARCH_BACKEND=tcp
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - ROUTER_POOL_SIZE=1000
-      - RATE_LIMIT_CONCURRENT=5000
+      - UVICORN_WORKERS=6
+      - ROUTER_POOL_SIZE=32
+      - RATE_LIMIT_CONCURRENT=64
+      - QUEUE_TIMEOUT_SECONDS=5
+      - EMBEDDING_THREADS=1
       - LLM_MODE=${LLM_MODE:-mock}
-      - TORCH_NUM_THREADS=8
       - LOG_LEVEL=INFO
       - 'CORS_ORIGINS=["http://localhost:5173","http://localhost:8080"]'
       - CORS_ALLOW_CREDENTIALS=false
@@ -218,9 +231,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 8G
+          memory: 3G
         reservations:
-          memory: 2G
+          memory: 1G
     logging:
       driver: json-file
       options:
@@ -251,11 +264,11 @@ services:
     restart: unless-stopped
 
   # Profiled ingestion service: run with
-  #   docker compose --profile ingest run --rm ingestion
+  #   docker-compose -f docker-compose.local.yml --profile ingest run --rm ingestion
   ingestion:
     build:
-      context: ./data_ingestion
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: data_ingestion/Dockerfile
     profiles: ["ingest"]
     container_name: legal-rag-ingestion
     environment:
@@ -264,7 +277,10 @@ services:
       - MAX_INGESTION_CHUNKS=${MAX_INGESTION_CHUNKS:-1000}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
       - EMBEDDING_BATCH_SIZE=${EMBEDDING_BATCH_SIZE:-32}
-      - EMBEDDING_DEVICE=${EMBEDDING_DEVICE:-cpu}
+      - INGEST_TARGET=${INGEST_TARGET:-router}
+    volumes:
+      # embedded_chunks.json lands here; `make shards` turns it into snapshots.
+      - ./data_ingestion/data:/app/data
     depends_on:
       cpp_router:
         condition: service_healthy
@@ -344,6 +360,65 @@ services:
     ports:
       - "8085:8080"
     restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # Serverless parity profile: the AWS Lambda images, run locally through
+  # the Runtime Interface Emulator. Snapshots come from `make shards`.
+  # ------------------------------------------------------------------
+  lambda_shard_0: &lambda_shard
+    build:
+      context: .
+      dockerfile: cpp_serverless/Dockerfile
+    image: legal-rag-cpp-serverless:local
+    profiles: ["serverless"]
+    environment:
+      ROLE: shard
+      SHARD_ID: "0"
+      SNAPSHOT_PATH: /snapshots/shard-0.bin
+    volumes:
+      - ./data_ingestion/data/shards:/snapshots:ro
+  lambda_shard_1:
+    <<: *lambda_shard
+    environment:
+      ROLE: shard
+      SHARD_ID: "1"
+      SNAPSHOT_PATH: /snapshots/shard-1.bin
+  lambda_shard_2:
+    <<: *lambda_shard
+    environment:
+      ROLE: shard
+      SHARD_ID: "2"
+      SNAPSHOT_PATH: /snapshots/shard-2.bin
+  lambda_router:
+    image: legal-rag-cpp-serverless:local
+    profiles: ["serverless"]
+    environment:
+      ROLE: router
+      SHARD_FUNCTIONS: http://lambda_shard_0:8080,http://lambda_shard_1:8080,http://lambda_shard_2:8080
+      AWS_REGION: ap-south-1
+      # The emulator ignores signatures, but the SDK needs credentials to sign.
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+    ports:
+      - "9001:8080"
+    depends_on: [lambda_shard_0, lambda_shard_1, lambda_shard_2]
+  api_gateway_serverless:
+    build:
+      context: .
+      dockerfile: api_gateway/Dockerfile
+    profiles: ["serverless"]
+    environment:
+      SEARCH_BACKEND: lambda
+      ROUTER_FUNCTION_NAME: function
+      ROUTER_LAMBDA_ENDPOINT: http://lambda_router:8080
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      LLM_MODE: mock
+      CORS_ORIGINS: '["http://localhost:5173"]'
+    ports:
+      - "8001:8000"
+    depends_on: [lambda_router]
 
 volumes:
   pgdata_0:

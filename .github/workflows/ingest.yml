@@ -1,63 +1,108 @@
 name: Data Ingestion
 
+# Builds a new immutable corpus version and publishes it:
+#   fetch -> chunk -> ONNX embed -> shard_builder (consistent hash, RF=2)
+#   -> s3://<bucket>/corpus/<version>/ -> point the stack at the new version.
+# Runs entirely on the GitHub runner; nothing in AWS stays on while idle.
 on:
   workflow_dispatch:
     inputs:
-      max_chunks:
-        description: 'Maximum chunks to ingest'
-        required: false
-        default: '1000'
-        type: string
-      target:
-        description: 'Target environment'
-        required: true
-        default: 'production'
+      stage:
+        description: Stack to publish to
         type: choice
-        options:
-          - production
-          - staging
+        options: [prod, loadtest]
+        default: prod
+      max_chunks:
+        description: Maximum chunks to ingest
+        default: "10000"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
 
 jobs:
   ingest:
-    name: Run Data Ingestion Pipeline
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      STAGE: ${{ github.event.inputs.stage }}
+      MAX_INGESTION_CHUNKS: ${{ github.event.inputs.max_chunks }}
+      DATA_DIR: ${{ github.workspace }}/ingest-data
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Run ingestion on EC2 (production)
-        if: github.event.inputs.target == 'production'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: data_ingestion/requirements.txt
+
+      - name: Install ingestion dependencies
+        run: pip install -r data_ingestion/requirements.txt
+
+      - name: Fetch, chunk and embed
+        working-directory: data_ingestion
         env:
-          EC2_HOST: ${{ secrets.EC2_HOST }}
-          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
-          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
-          MAX_INGESTION_CHUNKS: ${{ github.event.inputs.max_chunks }}
+          PYTHONPATH: ${{ github.workspace }}
+          INGEST_TARGET: snapshots
+        run: python -m src.pipeline
+
+      - name: Build shard_builder
         run: |
-          GHCR_REPO="$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
-          echo "$EC2_SSH_KEY" > /tmp/ec2_key
-          chmod 600 /tmp/ec2_key
-          ssh -i /tmp/ec2_key -o StrictHostKeyChecking=accept-new ec2-user@$EC2_HOST \
-            "bash -s" -- "$GHCR_TOKEN" "$MAX_INGESTION_CHUNKS" "${{ github.sha }}" "$GHCR_REPO" <<'REMOTE'
-            set -euo pipefail
-            GHCR_TOKEN="$1"; MAX_INGESTION_CHUNKS="$2"; IMAGE_TAG="$3"; GHCR_REPO="$4"
-            cd /opt/legal-rag
-            export IMAGE_TAG GHCR_REPO
+          sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev
+          cmake -S cpp_serverless -B cpp_serverless/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+          cmake --build cpp_serverless/build --target shard_builder --parallel
 
-            if [ -n "$GHCR_TOKEN" ]; then
-              echo "$GHCR_TOKEN" | docker login ghcr.io -u "${GHCR_REPO%%/*}" --password-stdin
-            fi
-
-            docker compose -f docker-compose.prod.yml pull ingestion cpp_router cpp_database_0 cpp_database_1 cpp_database_2
-            MAX_INGESTION_CHUNKS="$MAX_INGESTION_CHUNKS" \
-              docker compose -f docker-compose.prod.yml --profile ingest run --rm ingestion
-          REMOTE
-
-      - name: Run ingestion locally (staging)
-        if: github.event.inputs.target == 'staging'
-        env:
-          MAX_INGESTION_CHUNKS: ${{ github.event.inputs.max_chunks }}
+      - name: Build shard snapshots
+        id: shards
         run: |
-          docker compose -f docker-compose.local.yml up -d
-          MAX_INGESTION_CHUNKS="$MAX_INGESTION_CHUNKS" \
-            docker compose -f docker-compose.local.yml --profile ingest run --rm ingestion
+          VERSION="$(date -u +%Y%m%d%H%M)-${GITHUB_SHA::7}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          cpp_serverless/build/shard_builder \
+            --input "$DATA_DIR/embedded_chunks.json" \
+            --output-dir "$DATA_DIR/shards" \
+            --shards 3 --replication 2 --version "$VERSION"
+          cat "$DATA_DIR/shards/manifest.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Upload snapshots
+        run: |
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "legal-rag-${STAGE}" \
+              --query "Stacks[0].Outputs[?OutputKey=='CorpusBucketName'].OutputValue" --output text)
+          aws s3 cp --recursive "$DATA_DIR/shards" "s3://${BUCKET}/corpus/${{ steps.shards.outputs.version }}/"
+
+      - name: Point the stack at the new corpus version
+        run: |
+          STACK="legal-rag-${STAGE}"
+          # Re-use every other parameter; only CorpusVersion changes. Lambda
+          # instances started after the update load the new snapshots.
+          PARAMS=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+              --query "Stacks[0].Parameters[?ParameterKey!='CorpusVersion'].ParameterKey" --output text \
+              | tr '\t' '\n' | sed 's/.*/ParameterKey=&,UsePreviousValue=true/' | tr '\n' ' ')
+          aws cloudformation update-stack --stack-name "$STACK" --use-previous-template \
+              --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
+              --parameters ParameterKey=CorpusVersion,ParameterValue=${{ steps.shards.outputs.version }} $PARAMS
+          aws cloudformation wait stack-update-complete --stack-name "$STACK"
+
+      - name: Verify
+        run: |
+          URL=$(aws cloudformation describe-stacks --stack-name "legal-rag-${STAGE}" \
+              --query "Stacks[0].Outputs[?OutputKey=='GatewayUrl'].OutputValue" --output text)
+          URL="${URL%/}"
+          for _ in 1 2 3 4 5 6; do
+            code=$(curl -s -o /tmp/health.json -w '%{http_code}' --max-time 30 "$URL/health" || true)
+            [ "$code" = "200" ] && break
+            sleep 5
+          done
+          cat /tmp/health.json; echo
+          [ "$code" = "200" ]

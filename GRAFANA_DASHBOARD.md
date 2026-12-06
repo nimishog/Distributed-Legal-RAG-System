@@ -100,9 +100,9 @@ Password: admin
 
 ### No Data in Panels
 - Verify scrape targets: http://localhost:9090/targets
-- Ensure the exporters are running: `docker compose -f docker-compose.local.yml ps`
+- Ensure the exporters are running: `docker-compose -f docker-compose.local.yml ps`
 - Check the API Gateway `/metrics` endpoint responds.
 
 ### Service Health DOWN
-- Check container logs: `docker compose -f docker-compose.local.yml logs <service>`
+- Check container logs: `docker-compose -f docker-compose.local.yml logs <service>`
 - Verify network connectivity between containers.

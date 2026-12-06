@@ -6,9 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # -mavx2 -mfma (instead of -march=native) keeps the produced binary
-    # portable across x86-64 hosts.
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic -O3 -mavx2 -mfma")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic -O3")
 endif()
 
 find_package(Threads REQUIRED)
@@ -44,6 +42,7 @@ set(SOURCES
     src/main.cpp
     src/router.cpp
     src/hash_ring.cpp
+    src/merge.cpp
 )
 
 add_executable(router ${SOURCES})
@@ -59,7 +58,9 @@ target_compile_options(router PRIVATE ${OPENSSL_CFLAGS_OTHER})
 if(BUILD_TESTS)
     add_executable(run_tests
         tests/test_hashing.cpp
+        tests/test_merge.cpp
         src/hash_ring.cpp
+        src/merge.cpp
     )
     target_include_directories(run_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(run_tests PRIVATE

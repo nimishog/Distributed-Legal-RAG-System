@@ -3,7 +3,8 @@
 # Common commands for development, testing, and deployment
 # ==========================================
 
-.PHONY: help build up down logs test test-cpp test-py test-frontend ingest health prometheus grafana deploy-local clean prune
+.PHONY: help build up down logs test test-cpp test-py test-frontend ingest health prometheus grafana deploy-local clean prune \
+        shards build-serverless serverless-up serverless-health sam-validate deploy-loadtest load-test-10k
 
 # Default target
 help:
@@ -32,9 +33,16 @@ help:
 	@echo "  make prometheus     - Open Prometheus UI (localhost:9090)"
 	@echo "  make grafana        - Open Grafana UI (localhost:3000, admin/admin)"
 	@echo ""
-	@echo "Load Testing:"
-	@echo "  make load-test      - Run k6 load test against local stack"
-	@echo "  make load-test-prod - Run k6 load test against production"
+	@echo "Serverless (AWS Lambda, scale to zero):"
+	@echo "  make shards            - Build shard snapshots from data_ingestion/data/embedded_chunks.json"
+	@echo "  make build-serverless  - Build the C++ router/shard Lambda image"
+	@echo "  make serverless-up     - Run the Lambda images locally (parity check, gateway on :8001)"
+	@echo "  make sam-validate      - Validate infra/template.yaml (needs AWS SAM CLI)"
+	@echo "  make deploy-loadtest   - Deploy the isolated mock-LLM loadtest stack (needs AWS creds)"
+	@echo ""
+	@echo "Load Testing (run from a dedicated load generator, not the host running the stack):"
+	@echo "  make load-test      - k6 smoke test against the local stack"
+	@echo "  make load-test-10k  - 2,000 req/s (10k users / 5 s) against URL=<gateway url>"
 	@echo ""
 	@echo "Production Deployment:"
 	@echo "  make deploy-local   - Deploy to local Docker (simulate prod)"
@@ -45,13 +53,14 @@ help:
 # Variables
 # ==========================================
 
+SHELL := /bin/bash
 COMPOSE_FILE := docker-compose.local.yml
 COMPOSE_PROD := docker-compose.prod.yml
 K6_SCRIPT := k6-load-test.js
 FRONTEND_DIR := frontend
-# Prefer the `docker compose` plugin; fall back to the standalone
-# `docker-compose` binary (v2) when the plugin is not installed.
-DOCKER_COMPOSE := $(shell if docker compose version >/dev/null 2>&1; then echo "docker compose"; else echo "docker-compose"; fi)
+# Standalone docker-compose v2 binary.
+DOCKER_COMPOSE := docker-compose
+AWS_REGION ?= ap-south-1
 
 # ==========================================
 # Local Development
@@ -93,6 +102,7 @@ test-cpp:
 	@echo "Running C++ tests..."
 	@cd cpp_database && cmake -S . -B build -DBUILD_TESTS=ON && cmake --build build --parallel && ctest --test-dir build --output-on-failure
 	@cd cpp_router && cmake -S . -B build -DBUILD_TESTS=ON && cmake --build build --parallel && ctest --test-dir build --output-on-failure
+	@cd cpp_serverless && cmake -S . -B build -DBUILD_TESTS=ON && cmake --build build --parallel && ctest --test-dir build --output-on-failure
 
 test-py:
 	@echo "Running Python tests..."
@@ -128,13 +138,48 @@ grafana:
 # ==========================================
 
 load-test:
-	@echo "Running k6 load test against LOCAL stack..."
-	@k6 run $(K6_SCRIPT) || echo "k6 not installed or test failed"
+	@echo "Running k6 smoke test against the LOCAL stack..."
+	@k6 run -e SCENARIO=smoke $(K6_SCRIPT) || echo "k6 not installed or test failed"
 
-load-test-prod:
-	@echo "Running k6 load test against PRODUCTION..."
-	@read -p "Production URL (e.g., https://nimish-legal-rag.duckdns.org): " url && \
-	k6 run -e BASE_URL=$$url $(K6_SCRIPT) || echo "k6 not installed or test failed"
+load-test-10k:
+	@test -n "$(URL)" || { echo "usage: make load-test-10k URL=<loadtest stack GatewayUrl>"; exit 1; }
+	k6 run -e SCENARIO=users_10k -e UNIQUE=true -e BASE_URL=$(URL) $(K6_SCRIPT)
+
+# ==========================================
+# Serverless
+# ==========================================
+
+SHARD_BUILDER := cpp_serverless/build/shard_builder
+INGEST_DATA := data_ingestion/data
+
+$(SHARD_BUILDER):
+	cmake -S cpp_serverless -B cpp_serverless/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+	cmake --build cpp_serverless/build --target shard_builder --parallel
+
+shards: $(SHARD_BUILDER)
+	@test -f $(INGEST_DATA)/embedded_chunks.json || { echo "Run: INGEST_TARGET=snapshots make ingest"; exit 1; }
+	$(SHARD_BUILDER) --input $(INGEST_DATA)/embedded_chunks.json --output-dir $(INGEST_DATA)/shards \
+	  --shards 3 --replication 2 --version local
+
+build-serverless:
+	docker build -f cpp_serverless/Dockerfile -t legal-rag-cpp-serverless:local .
+
+serverless-up:
+	@test -f $(INGEST_DATA)/shards/shard-0.bin || { echo "Run 'make shards' first"; exit 1; }
+	$(DOCKER_COMPOSE) -f $(COMPOSE_FILE) --profile serverless up -d --build \
+	  lambda_shard_0 lambda_shard_1 lambda_shard_2 lambda_router api_gateway_serverless
+	@echo "Serverless parity gateway: http://localhost:8001 (router emulator on :9001)"
+
+serverless-health:
+	@curl -s -XPOST localhost:9001/2015-03-31/functions/function/invocations -d '{"op":"health"}'; echo
+	@curl -s localhost:8001/health; echo
+
+sam-validate:
+	sam validate --lint -t infra/template.yaml
+
+deploy-loadtest:
+	@echo "Deploys via GitHub Actions: gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f gateway_reserved_concurrency=500"
+	gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f gateway_reserved_concurrency=500
 
 # ==========================================
 # Production Simulation (Local)
@@ -163,7 +208,7 @@ prune:
 check_http = @code=$$(curl -s -o /dev/null -w "%{http_code}" $(1) 2>/dev/null); \
 	if [ "$$code" = "200" ]; then echo "$(2): UP ($$code)"; else echo "$(2): DOWN ($$code)"; fi
 
-check_tcp = @nc -z localhost $(1) 2>/dev/null && echo "$(2): UP (TCP)" || echo "$(2): DOWN"
+check_tcp = @(exec 3<>/dev/tcp/localhost/$(1)) 2>/dev/null && echo "$(2): UP (TCP)" || echo "$(2): DOWN"
 
 health:
 	@echo "Checking service health..."

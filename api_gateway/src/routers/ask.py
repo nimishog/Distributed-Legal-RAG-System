@@ -1,16 +1,18 @@
 import time
 import logging
 import asyncio
+from typing import Optional
 from fastapi import APIRouter, HTTPException, Request, Depends
 from prometheus_client import Histogram, Counter, Gauge
-from openai import OpenAIError
+from openai import OpenAIError, RateLimitError
 
 from ..config import get_settings
-from ..dependencies import get_llm_client, get_router_client, get_semaphore
-from ..schemas.models import AskRequest, AskResponse
-from ..services.db_client import RouterClient
+from ..dependencies import get_answer_cache, get_llm_client, get_router_client, get_semaphore
+from ..schemas.models import AskRequest, AskResponse, Citation
+from ..services.answer_cache import AnswerCache
+from ..services.db_client import RouterError
 from ..services.llm_client import LLMClient
-from ..utils.retry import CircuitBreakerOpenError, CIRCUIT_BREAKER_STATE, CIRCUIT_BREAKER_FAILURES
+from ..utils.retry import CircuitBreakerOpenError
 from ..utils.auth import verify_api_key
 from ..utils.tracing import start_span, add_span_attributes
 
@@ -69,66 +71,92 @@ DEPENDENCY_ERRORS = Counter(
     ["dependency", "operation", "error_type"],
 )
 
+CACHE_RESULTS = Counter(
+    "api_gateway_answer_cache_total",
+    "Answer cache lookups",
+    ["result"],
+)
+
+
+def _error(status: int, detail: str, error_type: str, retry_after: Optional[int] = None) -> HTTPException:
+    REQUEST_RATE.labels(method="POST", endpoint="/ask", status=str(status)).inc()
+    REQUEST_ERRORS.labels(method="POST", endpoint="/ask", error_type=error_type).inc()
+    headers = {"Retry-After": str(retry_after)} if retry_after else None
+    return HTTPException(status_code=status, detail=detail, headers=headers)
+
+
+def _from_cache(payload: dict, ask_request: AskRequest, start_time: float) -> AskResponse:
+    total_latency = (time.perf_counter() - start_time) * 1000
+    REQUEST_RATE.labels(method="POST", endpoint="/ask", status="200").inc()
+    REQUEST_DURATION.labels(method="POST", endpoint="/ask").observe(total_latency / 1000)
+    return AskResponse(
+        answer=payload["answer"],
+        citations=[Citation(**c) for c in payload.get("citations", [])] if ask_request.include_citations else [],
+        search_latency_ms=0.0,
+        llm_latency_ms=0.0,
+        total_latency_ms=total_latency,
+        model=payload["model"],
+        partial=False,
+        search_results_count=payload.get("search_results_count", 0),
+        cached=True,
+    )
+
+
 @router.post("/ask", response_model=AskResponse)
 async def ask_question(
     request: Request,
     ask_request: AskRequest,
-    router_client: RouterClient = Depends(get_router_client),
+    router_client=Depends(get_router_client),
     llm_client: LLMClient = Depends(get_llm_client),
     semaphore: asyncio.Semaphore = Depends(get_semaphore),
+    answer_cache: AnswerCache = Depends(get_answer_cache),
 ):
     start_time = time.perf_counter()
     settings = get_settings()
 
     if not ask_request.question.strip():
-        REQUEST_RATE.labels(method="POST", endpoint="/ask", status="400").inc()
-        raise HTTPException(status_code=400, detail="Question cannot be empty")
+        raise _error(400, "Question cannot be empty", "bad_request")
 
-    # Bounded queueing / fail-fast
+    # 1. Answer cache: repeated questions cost no embedding, search or LLM.
+    cache_key = answer_cache.key(ask_request.question, ask_request.top_k)
+    cached = await answer_cache.get(cache_key)
+    if cached is not None:
+        CACHE_RESULTS.labels(result="hit").inc()
+        return _from_cache(cached, ask_request, start_time)
+    CACHE_RESULTS.labels(result="miss").inc()
+
+    # 2. Bounded concurrency with fail-fast: under overload a quick 503 keeps
+    #    the service responsive instead of queueing requests into timeouts.
     try:
-        await asyncio.wait_for(semaphore.acquire(), timeout=60.0)
+        await asyncio.wait_for(semaphore.acquire(), timeout=settings.queue_timeout_seconds)
     except asyncio.TimeoutError:
-        REQUEST_RATE.labels(method="POST", endpoint="/ask", status="503").inc()
-        REQUEST_ERRORS.labels(method="POST", endpoint="/ask", error_type="server_busy").inc()
-        raise HTTPException(status_code=503, detail="Server busy")
+        raise _error(503, "Server busy, please retry", "server_busy", retry_after=1)
 
     try:
-        # Cancellation check before expensive work
         if await request.is_disconnected():
             raise HTTPException(status_code=499, detail="Client disconnected")
 
         with start_span("embed_query") as span:
             add_span_attributes({"question.length": len(ask_request.question)})
             embed_start = time.perf_counter()
-            query_embedding = await asyncio.to_thread(
-                llm_client.embed_query, ask_request.question
-            )
-            embed_latency = (time.perf_counter() - embed_start) * 1000
+            query_embedding = await asyncio.to_thread(llm_client.embed_query, ask_request.question)
             if span:
-                span.set_attribute("embed.latency_ms", embed_latency)
-
-        if await request.is_disconnected():
-            raise HTTPException(status_code=499, detail="Client disconnected")
+                span.set_attribute("embed.latency_ms", (time.perf_counter() - embed_start) * 1000)
 
         with start_span("vector_search") as span:
             search_start = time.perf_counter()
-            search_results = await router_client.search(
-                embedding=query_embedding,
-                top_k=ask_request.top_k,
-            )
+            outcome = await router_client.search(embedding=query_embedding, top_k=ask_request.top_k)
             search_latency = (time.perf_counter() - search_start) * 1000
             if span:
                 span.set_attribute("search.latency_ms", search_latency)
-                span.set_attribute("search.results_count", len(search_results))
-
-        partial = getattr(router_client, "last_search_partial", False)
+                span.set_attribute("search.results_count", len(outcome.results))
 
         with start_span("llm_generate") as span:
             if await request.is_disconnected():
                 raise HTTPException(status_code=499, detail="Client disconnected")
             llm_response = await llm_client.generate_answer(
                 question=ask_request.question,
-                search_results=search_results,
+                search_results=outcome.results,
             )
             if span:
                 span.set_attribute("llm.latency_ms", llm_response.latency_ms)
@@ -145,6 +173,16 @@ async def ask_question(
         DEPENDENCY_LATENCY.labels(dependency="router", operation="search").observe(search_latency / 1000)
         DEPENDENCY_LATENCY.labels(dependency="llm", operation="generate").observe(llm_response.latency_ms / 1000)
 
+        # 3. Cache complete answers only: a partial search may have missed
+        #    relevant passages, so it must not be served to later askers.
+        if not outcome.partial:
+            await answer_cache.put(cache_key, {
+                "answer": llm_response.answer,
+                "citations": [c.model_dump(mode="json") for c in llm_response.citations],
+                "model": settings.openai_model,
+                "search_results_count": len(outcome.results),
+            })
+
         return AskResponse(
             answer=llm_response.answer,
             citations=llm_response.citations if ask_request.include_citations else [],
@@ -152,53 +190,54 @@ async def ask_question(
             llm_latency_ms=llm_response.latency_ms,
             total_latency_ms=total_latency,
             model=settings.openai_model,
-            partial=partial,
-            search_results_count=len(search_results),
+            partial=outcome.partial,
+            search_results_count=len(outcome.results),
+            cached=False,
         )
-
-    except CircuitBreakerOpenError as e:
-        REQUEST_RATE.labels(method="POST", endpoint="/ask", status="503").inc()
-        REQUEST_ERRORS.labels(method="POST", endpoint="/ask", error_type="circuit_open").inc()
-        CIRCUIT_BREAKER_STATE.labels(
-            component=e.component, operation=e.operation
-        ).set(1)
-        logger.error(f"Circuit breaker open for {e.component}.{e.operation}")
-        if e.component == "router" or "router" in str(e.component):
-            DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type="circuit_open").inc()
-            raise HTTPException(status_code=503, detail="Search service temporarily unavailable (circuit open)")
-        else:
-            DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="circuit_open").inc()
-            raise HTTPException(status_code=503, detail="LLM service temporarily unavailable (circuit open)")
-
-    except ConnectionError as e:
-        REQUEST_RATE.labels(method="POST", endpoint="/ask", status="503").inc()
-        REQUEST_ERRORS.labels(method="POST", endpoint="/ask", error_type="connection_error").inc()
-        DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type="connection_error").inc()
-        logger.error(f"Router connection error: {e}")
-        raise HTTPException(status_code=503, detail="Search service unavailable")
-
-    except OpenAIError as e:
-        REQUEST_RATE.labels(method="POST", endpoint="/ask", status="503").inc()
-        REQUEST_ERRORS.labels(method="POST", endpoint="/ask", error_type="llm_error").inc()
-        DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="openai_error").inc()
-        logger.error(f"OpenAI API error: {e}")
-        raise HTTPException(status_code=503, detail="LLM service unavailable")
-
-    except RuntimeError as e:
-        REQUEST_RATE.labels(method="POST", endpoint="/ask", status="503").inc()
-        REQUEST_ERRORS.labels(method="POST", endpoint="/ask", error_type="llm_error").inc()
-        DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="runtime_error").inc()
-        logger.error(f"LLM error: {e}")
-        raise HTTPException(status_code=503, detail="LLM service unavailable")
 
     except HTTPException:
         raise
 
+    except CircuitBreakerOpenError as e:
+        logger.error(f"Circuit breaker open for {e.component}.{e.operation}")
+        dependency = "router" if e.component == "router" else "llm"
+        DEPENDENCY_ERRORS.labels(dependency=dependency, operation=e.operation, error_type="circuit_open").inc()
+        what = "Search" if dependency == "router" else "LLM"
+        raise _error(503, f"{what} service temporarily unavailable (circuit open)", "circuit_open", retry_after=5)
+
+    except RouterError as e:
+        DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type=e.code).inc()
+        logger.error(f"Router error: {e}")
+        raise _error(502, "Search service returned an error", "router_error")
+
+    except TimeoutError as e:
+        DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type="timeout").inc()
+        logger.error(f"Timeout: {e}")
+        raise _error(504, "Search service timed out", "timeout")
+
+    except ConnectionError as e:
+        DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type="connection_error").inc()
+        logger.error(f"Router connection error: {e}")
+        raise _error(503, "Search service unavailable", "connection_error", retry_after=1)
+
+    except RateLimitError as e:
+        DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="rate_limited").inc()
+        logger.error(f"OpenAI rate limit: {e}")
+        raise _error(503, "LLM service unavailable (rate limited)", "llm_rate_limited", retry_after=5)
+
+    except OpenAIError as e:
+        DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="openai_error").inc()
+        logger.error(f"OpenAI API error: {e}")
+        raise _error(503, "LLM service unavailable", "llm_error")
+
+    except RuntimeError as e:
+        DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="runtime_error").inc()
+        logger.error(f"LLM error: {e}")
+        raise _error(503, "LLM service unavailable", "llm_error")
+
     except Exception as e:
-        REQUEST_RATE.labels(method="POST", endpoint="/ask", status="500").inc()
-        REQUEST_ERRORS.labels(method="POST", endpoint="/ask", error_type="internal_error").inc()
-        logger.error(f"Internal error: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        logger.exception(f"Internal error: {e}")
+        raise _error(500, "Internal server error", "internal_error")
 
     finally:
         semaphore.release()

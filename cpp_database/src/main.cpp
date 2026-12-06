@@ -6,12 +6,15 @@
 #include <string>
 #include <fstream>
 #include <filesystem>
+#include <atomic>
 
-static Server* g_server = nullptr;
+static std::atomic<Server*> g_server{nullptr};
 
 static void handle_signal(int) {
-    if (g_server) {
-        g_server->stop();
+    // Only async-signal-safe work here; the real shutdown runs after
+    // Server::start() returns on the main thread.
+    if (Server* server = g_server.load()) {
+        server->request_stop();
     }
 }
 
@@ -76,9 +79,12 @@ int main() {
         Server server(port, std::move(storage), worker_threads, max_queue_size);
         g_server = &server;
         if (!server.start()) {
+            g_server = nullptr;
             std::cerr << "Failed to start server" << std::endl;
             return 1;
         }
+        g_server = nullptr;
+        std::cout << "Shutting down database server" << std::endl;
     } catch (const std::exception& e) {
         std::cerr << "Fatal error: " << e.what() << std::endl;
         return 1;

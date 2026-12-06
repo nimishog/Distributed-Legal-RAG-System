@@ -4,9 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       target_url:
-        description: 'Target URL for load testing'
+        description: 'Gateway URL of the loadtest stack (GatewayUrl output of legal-rag-loadtest)'
         required: true
-        default: 'https://nimish-legal-rag.duckdns.org'
         type: string
       scenario:
         description: 'Load test scenario'
@@ -15,15 +14,25 @@ on:
         type: choice
         options:
           - smoke
+          - users_10k
           - ramp_10k
           - spike_test
           - stress_test
           - soak_test
       vus:
-        description: 'Max virtual users (for ramp scenarios)'
+        description: 'Max virtual users'
         required: false
-        default: '100'
+        default: '10000'
         type: string
+      target_rps:
+        description: 'Requests/s for users_10k (10k users x 1 per 5 s = 2000)'
+        required: false
+        default: '2000'
+        type: string
+      unique:
+        description: 'Bypass the answer cache (unique questions)'
+        type: boolean
+        default: true
 
 env:
   K6_VERSION: "0.53.0"
@@ -72,25 +81,27 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y k6
 
+      - name: Raise file descriptor limit
+        run: echo "ulimit -n 65536" >> "$HOME/.bashrc"
+
       - name: Run k6 Load Test
         env:
           BASE_URL: ${{ github.event.inputs.target_url }}
           SCENARIO: ${{ github.event.inputs.scenario }}
           MAX_VUS: ${{ github.event.inputs.vus }}
+          TARGET_RPS: ${{ github.event.inputs.target_rps }}
+          UNIQUE: ${{ github.event.inputs.unique }}
+        # A standard runner (4 vCPU) may not generate a full 2,000 req/s; k6
+        # reports dropped_iterations when the generator itself is the limit.
         run: |
-          if [ "${SCENARIO}" = "smoke" ]; then
-            k6 run \
-              -e BASE_URL=$BASE_URL \
-              -e SCENARIO=$SCENARIO \
-              -e MAX_VUS=$MAX_VUS \
-              k6-load-test.js
-          else
-            k6 run \
-              -e BASE_URL=$BASE_URL \
-              -e SCENARIO=$SCENARIO \
-              -e MAX_VUS=$MAX_VUS \
-              k6-load-test.js
-          fi
+          ulimit -n 65536
+          k6 run \
+            -e BASE_URL="$BASE_URL" \
+            -e SCENARIO="$SCENARIO" \
+            -e MAX_VUS="$MAX_VUS" \
+            -e TARGET_RPS="$TARGET_RPS" \
+            -e UNIQUE="$UNIQUE" \
+            k6-load-test.js
 
       - name: Upload Results
         if: always()

@@ -1,6 +1,6 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import ChatInterface from './components/ChatInterface';
-import { apiClient } from './api/axios_client';
+import { apiClient, checkHealth, describeError } from './api/axios_client';
 
 function generateId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
@@ -10,6 +10,19 @@ function App() {
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
+  // 'checking' | 'online' | 'offline'. The backend scales to zero, so the
+  // first check may take a few seconds (cold start).
+  const [backendStatus, setBackendStatus] = useState('checking');
+
+  useEffect(() => {
+    let cancelled = false;
+    checkHealth()
+      .then((h) => !cancelled && setBackendStatus(h.healthy ? 'online' : 'offline'))
+      .catch(() => !cancelled && setBackendStatus('offline'));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const sendMessage = useCallback(async (question) => {
     const userMessage = { id: generateId(), role: 'user', content: question };
@@ -33,11 +46,14 @@ function App() {
         llmLatencyMs: response.data.llm_latency_ms,
         totalLatencyMs: response.data.total_latency_ms,
         model: response.data.model,
+        cached: response.data.cached,
+        partial: response.data.partial,
       };
 
       setMessages((prev) => [...prev, assistantMessage]);
+      setBackendStatus('online');
     } catch (err) {
-      const errorMessage = err.response?.data?.detail || err.message || 'Failed to get response';
+      const errorMessage = describeError(err);
       setError(errorMessage);
       setMessages((prev) => [
         ...prev,
@@ -65,9 +81,17 @@ function App() {
             </span>
           </div>
           <div className="flex items-center gap-4 text-sm text-gray-400">
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></span>
-              Connected
+            <span className="flex items-center gap-1" data-testid="backend-status">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  backendStatus === 'online'
+                    ? 'bg-green-500'
+                    : backendStatus === 'offline'
+                    ? 'bg-red-500'
+                    : 'bg-yellow-500 animate-pulse'
+                }`}
+              ></span>
+              {backendStatus === 'online' ? 'Connected' : backendStatus === 'offline' ? 'Offline' : 'Waking up…'}
             </span>
           </div>
         </div>
@@ -86,7 +110,7 @@ function App() {
 
       <footer className="bg-legal-dark border-t border-legal-accent px-6 py-3">
         <div className="max-w-4xl mx-auto text-center text-xs text-gray-500">
-          Powered by Distributed Legal RAG • GPT-4o-mini • pgvector • C++17
+          Distributed Legal RAG • Victorian Criminal Charge Book corpus • sharded C++ vector search • not legal advice
         </div>
       </footer>
     </div>

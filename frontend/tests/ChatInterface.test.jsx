@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { apiClient, checkHealth, checkSystemHealth } from '../src/api/axios_client';
+import { apiClient, checkHealth, checkSystemHealth, describeError } from '../src/api/axios_client';
 import ChatInterface from '../src/components/ChatInterface';
+import MessageBubble from '../src/components/MessageBubble';
 
 describe('API Client', () => {
   beforeEach(() => {
@@ -118,5 +119,44 @@ describe('ChatInterface component', () => {
 
     fireEvent.click(screen.getByLabelText('Dismiss error'));
     expect(onDismissError).toHaveBeenCalled();
+  });
+});
+describe('describeError', () => {
+  it('formats FastAPI validation errors', () => {
+    const err = { response: { status: 422, data: { detail: [{ msg: 'field required' }, { msg: 'too long' }] } } };
+    expect(describeError(err)).toBe('field required; too long');
+  });
+
+  it('uses string detail when present', () => {
+    expect(describeError({ response: { status: 503, data: { detail: 'Server busy' } } })).toBe('Server busy');
+  });
+
+  it('explains throttling without a detail', () => {
+    expect(describeError({ response: { status: 429, data: {} } })).toMatch(/Too many requests/);
+  });
+});
+
+describe('MessageBubble citations', () => {
+  const message = {
+    role: 'assistant',
+    content: 'Answer [1] [2]',
+    citations: [
+      { index: 1, source_id: 'a', text: 'first excerpt', score: 0.9, metadata: {} },
+      { index: 2, source_id: 'b', text: 'second excerpt', score: 0.8, metadata: {} },
+    ],
+  };
+
+  it('"Show excerpt" on the first citation expands only that citation', () => {
+    render(<MessageBubble message={message} index={0} />);
+    fireEvent.click(screen.getAllByText('Show excerpt')[0]);
+    expect(screen.getByText('first excerpt')).toBeInTheDocument();
+    expect(screen.queryByText('second excerpt')).not.toBeInTheDocument();
+  });
+
+  it('"Expand all sources" shows every excerpt', () => {
+    render(<MessageBubble message={message} index={0} />);
+    fireEvent.click(screen.getByText('Expand all sources'));
+    expect(screen.getByText('first excerpt')).toBeInTheDocument();
+    expect(screen.getByText('second excerpt')).toBeInTheDocument();
   });
 });

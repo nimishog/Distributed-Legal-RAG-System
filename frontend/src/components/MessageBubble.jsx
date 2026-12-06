@@ -157,6 +157,7 @@ function formatMetadata(metadata) {
 }
 
 function MessageBubble({ message, index }) {
+  // null = collapsed, 'all' = every excerpt, a number = that single excerpt.
   const [expandedCitation, setExpandedCitation] = useState(null);
   const isUser = message.role === 'user';
   const isError = message.isError;
@@ -193,9 +194,9 @@ function MessageBubble({ message, index }) {
               Sources ({citations.length})
             </span>
             <ExpandButton
-              onClick={() => setExpandedCitation(expandedCitation === null ? 0 : null)}
+              onClick={() => setExpandedCitation(expandedCitation === 'all' ? null : 'all')}
             >
-              {expandedCitation !== null ? 'Collapse sources' : 'Expand all sources'}
+              {expandedCitation === 'all' ? 'Collapse sources' : 'Expand all sources'}
             </ExpandButton>
           </div>
 
@@ -223,11 +224,11 @@ function MessageBubble({ message, index }) {
                 ))}
               </CitationMeta>
 
-              {(expandedCitation === idx || expandedCitation === 0) && citation.text && (
+              {(expandedCitation === idx || expandedCitation === 'all') && citation.text && (
                 <CitationText>{citation.text}</CitationText>
               )}
 
-              {expandedCitation !== 0 && expandedCitation !== idx && citation.text && (
+              {expandedCitation !== 'all' && expandedCitation !== idx && citation.text && (
                 <button
                   onClick={() => setExpandedCitation(idx)}
                   className="text-xs text-primary-400 hover:underline mt-2 inline-block"

@@ -5,8 +5,9 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from src.main import app
-from src.dependencies import get_router_client, get_llm_client, get_semaphore
-from src.services.db_client import RouterClient, SearchResult
+from src.dependencies import get_answer_cache, get_router_client, get_llm_client, get_semaphore
+from src.services.answer_cache import AnswerCache
+from src.services.db_client import RouterClient, SearchOutcome, SearchResult
 from src.services.llm_client import LLMClient, LLMResponse
 from src.config import Settings
 from src.schemas.models import Citation
@@ -29,7 +30,7 @@ def mock_router_client():
     client = AsyncMock(spec=RouterClient)
     client.health_check = AsyncMock(return_value=True)
     client.search = AsyncMock(
-        return_value=[
+        return_value=SearchOutcome(results=[
             SearchResult(
                 id="test-id-1",
                 text="Test legal document text about contract law",
@@ -42,7 +43,7 @@ def mock_router_client():
                 score=0.87,
                 metadata={"source": "legalbench", "page": 2, "section": "torts"},
             ),
-        ]
+        ])
     )
     client.close = AsyncMock()
     return client
@@ -75,7 +76,13 @@ def mock_llm_client():
 
 
 @pytest.fixture
-def test_app(mock_router_client, mock_llm_client):
+def answer_cache():
+    # In-process only (no DynamoDB) and fresh per test.
+    return AnswerCache(enabled=True, table_name="", namespace="test")
+
+
+@pytest.fixture
+def test_app(mock_router_client, mock_llm_client, answer_cache):
     async def override_router_client():
         return mock_router_client
 
@@ -88,6 +95,7 @@ def test_app(mock_router_client, mock_llm_client):
     app.dependency_overrides[get_router_client] = override_router_client
     app.dependency_overrides[get_llm_client] = override_llm_client
     app.dependency_overrides[get_semaphore] = override_semaphore
+    app.dependency_overrides[get_answer_cache] = lambda: answer_cache
 
     yield app
 

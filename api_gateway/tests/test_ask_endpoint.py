@@ -94,6 +94,12 @@ class TestAskEndpoint:
 
 class TestHealthEndpoint:
     @pytest.mark.asyncio
+    async def test_ready(self, async_client):
+        response = await async_client.get("/ready")
+        assert response.status_code == 200
+        assert response.json() == {"ready": True}
+
+    @pytest.mark.asyncio
     async def test_health_check(self, async_client):
         response = await async_client.get("/health")
 
@@ -136,20 +142,71 @@ class TestMetricsEndpoint:
 
 class TestRateLimiting:
     @pytest.mark.asyncio
-    async def test_concurrent_requests_limited(self, async_client, mock_router_client, mock_llm_client):
+    async def test_concurrent_requests_queue_within_limit(self, async_client):
         import asyncio
 
-        async def make_request():
-            return await async_client.post(
-                "/api/ask",
-                json={"question": "Test question", "top_k": 5},
-            )
+        # Semaphore of 2 in tests: 5 concurrent requests queue briefly and all succeed.
+        responses = await asyncio.gather(*[
+            async_client.post("/api/ask", json={"question": f"Test question {i}", "top_k": 5})
+            for i in range(5)
+        ])
+        assert all(r.status_code == 200 for r in responses)
 
-        tasks = [make_request() for _ in range(5)]
-        responses = await asyncio.gather(*tasks)
+    @pytest.mark.asyncio
+    async def test_fails_fast_with_503_when_saturated(self, test_app, async_client, monkeypatch):
+        import asyncio
+        from src.config import get_settings
+        from src.dependencies import get_semaphore
 
-        success_count = sum(1 for r in responses if r.status_code == 200)
-        assert success_count == 5
+        monkeypatch.setattr(get_settings(), "queue_timeout_seconds", 0.05)
+        exhausted = asyncio.Semaphore(0)
+        test_app.dependency_overrides[get_semaphore] = lambda: exhausted
+
+        response = await async_client.post("/api/ask", json={"question": "Busy?", "top_k": 5})
+        assert response.status_code == 503
+        assert response.headers.get("retry-after") == "1"
+
+
+class TestAnswerCache:
+    @pytest.mark.asyncio
+    async def test_second_identical_question_is_served_from_cache(
+        self, async_client, mock_router_client, mock_llm_client
+    ):
+        body = {"question": "What is  a CONTRACT?", "top_k": 5}
+        first = await async_client.post("/api/ask", json=body)
+        second = await async_client.post("/api/ask", json={"question": "what is a contract?", "top_k": 5})
+
+        assert first.status_code == second.status_code == 200
+        assert first.json()["cached"] is False
+        assert second.json()["cached"] is True
+        assert second.json()["answer"] == first.json()["answer"]
+        assert len(second.json()["citations"]) == len(first.json()["citations"])
+        assert mock_router_client.search.await_count == 1
+        assert mock_llm_client.generate_answer.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_different_top_k_is_a_different_entry(self, async_client, mock_router_client):
+        await async_client.post("/api/ask", json={"question": "Same question", "top_k": 5})
+        await async_client.post("/api/ask", json={"question": "Same question", "top_k": 3})
+        assert mock_router_client.search.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_partial_results_are_not_cached(self, async_client, mock_router_client):
+        from src.services.db_client import SearchOutcome
+
+        mock_router_client.search.return_value = SearchOutcome(results=[], partial=True)
+        for _ in range(2):
+            r = await async_client.post("/api/ask", json={"question": "Partial?", "top_k": 5})
+            assert r.json()["partial"] is True
+            assert r.json()["cached"] is False
+        assert mock_router_client.search.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_cache_hit_respects_include_citations(self, async_client):
+        await async_client.post("/api/ask", json={"question": "Cite me", "top_k": 5})
+        r = await async_client.post("/api/ask", json={"question": "Cite me", "top_k": 5, "include_citations": False})
+        assert r.json()["cached"] is True
+        assert r.json()["citations"] == []
 
 
 class TestRouterErrorHandling:
@@ -164,6 +221,20 @@ class TestRouterErrorHandling:
 
         assert response.status_code == 503
         assert "Search service unavailable" in response.json()["detail"]
+
+    @pytest.mark.asyncio
+    async def test_router_application_error_is_502(self, async_client, mock_router_client):
+        from src.services.db_client import RouterError
+
+        mock_router_client.search.side_effect = RouterError("UPSTREAM_FAILED", "All upstreams failed")
+        response = await async_client.post("/api/ask", json={"question": "Test question", "top_k": 5})
+        assert response.status_code == 502
+
+    @pytest.mark.asyncio
+    async def test_router_timeout_is_504(self, async_client, mock_router_client):
+        mock_router_client.search.side_effect = TimeoutError("slow")
+        response = await async_client.post("/api/ask", json={"question": "Test question", "top_k": 5})
+        assert response.status_code == 504
 
 
 class TestLLMErrorHandling:

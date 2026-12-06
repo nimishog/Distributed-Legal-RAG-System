@@ -7,8 +7,11 @@ from pathlib import Path
 from typing import List, Dict, Any
 
 MAX_CHUNKS = int(os.getenv("MAX_INGESTION_CHUNKS", "1000"))
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "512"))
-CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
+# Sizes are in words. all-MiniLM-L6-v2 truncates at 256 word-pieces (~190
+# English words; legal text tokenises denser), so chunks are kept well below
+# that limit -- otherwise the tail of every chunk is silently not embedded.
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "180"))
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "30"))
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 INPUT_FILE = DATA_DIR / "raw_documents.json"
@@ -17,9 +20,18 @@ OUTPUT_FILE = DATA_DIR / "chunks.json"
 LEGAL_SECTION_PATTERN = re.compile(r'(?:Section|§)\s*\d+(?:\.\d+)*', re.IGNORECASE)
 PARAGRAPH_SPLIT = re.compile(r'\n\s*\n')
 
+def _split_long_paragraph(para: str) -> List[str]:
+    """Split a single paragraph longer than CHUNK_SIZE words into windows."""
+    words = para.split()
+    if len(words) <= CHUNK_SIZE:
+        return [para]
+    step = max(1, CHUNK_SIZE - CHUNK_OVERLAP)
+    return [" ".join(words[i:i + CHUNK_SIZE]) for i in range(0, len(words) - CHUNK_OVERLAP, step)]
+
+
 def split_legal_text(text: str) -> List[str]:
     """Split legal text preserving section boundaries."""
-    paragraphs = PARAGRAPH_SPLIT.split(text)
+    paragraphs = [piece for para in PARAGRAPH_SPLIT.split(text) for piece in _split_long_paragraph(para.strip())]
     chunks = []
     current_chunk = ""
     current_tokens = 0
@@ -32,8 +44,12 @@ def split_legal_text(text: str) -> List[str]:
         tokens = len(para.split())
         if current_tokens + tokens > CHUNK_SIZE and current_chunk:
             chunks.append(current_chunk.strip())
-            overlap_text = " ".join(current_chunk.split()[-CHUNK_OVERLAP:])
-            current_chunk = overlap_text + " " + para
+            # Carry over up to CHUNK_OVERLAP words, but never so many that the
+            # new chunk would exceed CHUNK_SIZE.
+            room = max(0, CHUNK_SIZE - tokens)
+            overlap_words = current_chunk.split()[-CHUNK_OVERLAP:] if CHUNK_OVERLAP else []
+            overlap_words = overlap_words[-room:] if room else []
+            current_chunk = " ".join(overlap_words + [para])
             current_tokens = len(current_chunk.split())
         else:
             current_chunk = (current_chunk + " " + para).strip()

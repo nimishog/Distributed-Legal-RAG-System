@@ -45,19 +45,19 @@ def send_frame(sock: socket.socket, payload: str) -> bool:
         return False
 
 
-def read_frame(sock: socket.socket) -> str:
-    length_data = sock.recv(4)
-    if len(length_data) != 4:
-        raise ConnectionError("Failed to read frame length")
-    length = struct.unpack('>I', length_data)[0]
-
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
     data = bytearray()
-    while len(data) < length:
-        chunk = sock.recv(length - len(data))
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
         if not chunk:
             raise ConnectionError("Connection closed")
         data.extend(chunk)
-    return data.decode('utf-8')
+    return bytes(data)
+
+
+def read_frame(sock: socket.socket) -> str:
+    length = struct.unpack('>I', _recv_exact(sock, 4))[0]
+    return _recv_exact(sock, length).decode('utf-8')
 
 
 @retry_with_backoff(
@@ -83,17 +83,6 @@ def send_request(payload: dict) -> dict:
         return result
 
 
-@retry_with_backoff(
-    max_retries=RETRY_MAX_ATTEMPTS,
-    base_delay=RETRY_BASE_DELAY,
-    max_delay=RETRY_MAX_DELAY,
-    exponential_base=RETRY_EXPONENTIAL_BASE,
-    jitter=RETRY_JITTER,
-    retryable_exceptions=(ConnectionError, TimeoutError, OSError, IOError, socket.timeout),
-    circuit_breaker=_router_circuit_breaker,
-    component="ingestion",
-    operation="batch_insert",
-)
 def insert_batch(chunks: List[Dict[str, Any]]) -> bool:
     # Prepare batch insert request
     batch_chunks = []

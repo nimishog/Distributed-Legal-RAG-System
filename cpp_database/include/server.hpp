@@ -16,6 +16,8 @@ public:
 
     bool start();
     void stop();
+    // Safe to call from a signal handler: makes start() return.
+    void request_stop();
 
 private:
     void run_accept_loop();
@@ -25,7 +27,7 @@ private:
     void process_request(const std::string& request, std::string& response);
 
     int port_;
-    int server_fd_;
+    std::atomic<int> server_fd_;
     // storage_ is declared before pool_ so that pool_ (and its worker
     // threads) is destroyed first during shutdown. This guarantees no worker
     // thread is still touching storage_ when it is destroyed.

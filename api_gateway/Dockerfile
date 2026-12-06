@@ -1,33 +1,41 @@
+# Build context: repository root (needs rag_common/).
+#   docker build -f api_gateway/Dockerfile -t legal-rag-api .
+#
+# The same image runs under docker-compose (uvicorn on :8000) and on AWS
+# Lambda: the Lambda Web Adapter extension forwards Lambda invocations to
+# the uvicorn server, so the FastAPI app needs no Lambda-specific code.
+FROM public.ecr.aws/awsguru/aws-lambda-adapter:0.8.4 AS lambda-adapter
+
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
-
-# libgomp1 is the OpenMP runtime required by the CPU-only PyTorch wheel.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    FASTEMBED_CACHE_PATH=/opt/models \
+    HF_HUB_OFFLINE=1
 
 WORKDIR /app
 
-# Install CPU-only PyTorch first. The default PyPI `torch` wheel pulls in the
-# ~2.5 GB CUDA runtime; the CPU index avoids that and keeps the image ~1 GB.
-RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu torch==2.3.1
-
-COPY requirements.txt .
-# torch is intentionally absent from requirements.txt (see comment there), so
-# this step cannot resolve the CUDA wheel.
+COPY api_gateway/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Pre-load the embedding model during build to avoid runtime delay.
-ENV EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2 \
-    EMBEDDING_DEVICE=cpu
-RUN python3 -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu')"
+COPY rag_common/ ./rag_common/
+# Bake the ONNX embedding model into the image: no download at cold start.
+# (HF_HUB_OFFLINE is lifted for this one step only.)
+RUN HF_HUB_OFFLINE=0 python3 -m rag_common.download_model
 
-COPY src/ ./src/
+COPY api_gateway/src/ ./src/
+
+# Lambda Web Adapter (inert outside Lambda).
+COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
+ENV AWS_LWA_PORT=8000 \
+    AWS_LWA_READINESS_CHECK_PATH=/ready \
+    AWS_LWA_ASYNC_INIT=true
 
 EXPOSE 8000
 
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "8", "--no-access-log"]
+# One worker by default (Lambda runs one request per instance). The local
+# stack raises UVICORN_WORKERS; keep workers x ROUTER_POOL_SIZE below the
+# router's worker threads.
+CMD ["sh", "-c", "exec uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1} --no-access-log"]

@@ -43,15 +43,23 @@ class LLMClient:
         self.llm_mode = (self.settings.llm_mode or "openai").lower()
         self.llm_ready = False
 
-    async def initialize(self):
-        # Limit PyTorch CPU threads to avoid oversubscription.
+    def _resolve_api_key(self) -> str:
+        key = self.settings.openai_api_key or ""
+        if key or not self.settings.openai_api_key_ssm_param:
+            return key
+        # Serverless: the key lives in SSM Parameter Store (SecureString) and
+        # is fetched once per cold start, never baked into the image or env.
         try:
-            import os
-            import torch
-            torch.set_num_threads(int(os.getenv("TORCH_NUM_THREADS", "8")))
-        except Exception as e:
-            logger.debug(f"Could not set torch threads: {e}")
+            import boto3
 
+            ssm = boto3.client("ssm", region_name=self.settings.aws_region)
+            resp = ssm.get_parameter(Name=self.settings.openai_api_key_ssm_param, WithDecryption=True)
+            return resp["Parameter"]["Value"].strip()
+        except Exception as e:
+            logger.error(f"Could not read OpenAI key from SSM: {e}")
+            return ""
+
+    async def initialize(self):
         self.llm_mode = (self.settings.llm_mode or "openai").lower()
 
         if self.llm_mode == "mock":
@@ -59,7 +67,7 @@ class LLMClient:
             self.llm_ready = True
             logger.info("LLM client initialized in MOCK mode")
         else:
-            key = self.settings.openai_api_key or ""
+            key = self._resolve_api_key()
             placeholder = (not key) or key.startswith("sk-your-") or "your-openai" in key
             if placeholder:
                 logger.warning("OPENAI_API_KEY missing or placeholder; LLM client will not work")
@@ -68,8 +76,10 @@ class LLMClient:
             else:
                 self.client = AsyncOpenAI(
                     api_key=key,
-                    timeout=30.0,
-                    max_retries=1,
+                    timeout=self.settings.openai_timeout,
+                    # Retries are handled by async_retry_with_backoff below;
+                    # stacking SDK retries on top multiplies worst-case latency.
+                    max_retries=0,
                 )
                 self.llm_ready = True
 
@@ -81,18 +91,12 @@ class LLMClient:
 
     def _load_embedding_model(self):
         if self._embedding_model is None:
-            try:
-                import os
-                import torch
-                torch.set_num_threads(int(os.getenv("TORCH_NUM_THREADS", "8")))
-            except Exception:
-                pass
-            from sentence_transformers import SentenceTransformer
+            # ONNX MiniLM shared with the ingestion pipeline, so query and
+            # corpus vectors come from the identical model and runtime.
+            from rag_common.embedding import Embedder
+
             logger.info(f"Loading embedding model: {self.settings.embedding_model}")
-            self._embedding_model = SentenceTransformer(
-                self.settings.embedding_model,
-                device=self.settings.embedding_device,
-            )
+            self._embedding_model = Embedder(model_name=self.settings.embedding_model)
         # Embedding model loaded => health can report ready (independent of LLM mode).
         if self._embedding_model is not None:
             if self.llm_mode == "mock":
@@ -102,9 +106,7 @@ class LLMClient:
     def embed_query(self, text: str) -> List[float]:
         if not text or not text.strip():
             raise ValueError("Cannot embed an empty question")
-        model = self._load_embedding_model()
-        embedding = model.encode(text, convert_to_numpy=True, normalize_embeddings=True)
-        return embedding.tolist()
+        return self._load_embedding_model().embed_query(text)
 
     def _build_context(self, results: List[SearchResult]) -> str:
         if not results:
@@ -130,7 +132,7 @@ class LLMClient:
     def _extract_citations(self, results: List[SearchResult], answer: str) -> List[Citation]:
         citations = []
         for i, result in enumerate(results):
-            if f"[{i + 1}]" in answer or f"[{i+1}]" in answer:
+            if f"[{i + 1}]" in answer:
                 citations.append(
                     Citation(
                         index=i + 1,
@@ -143,9 +145,10 @@ class LLMClient:
         return citations
 
     @async_retry_with_backoff(
-        max_retries=3,
-        base_delay=1.0,
-        max_delay=60.0,
+        # One retry: the request holds a concurrency slot while it waits.
+        max_retries=1,
+        base_delay=0.5,
+        max_delay=2.0,
         exponential_base=2.0,
         jitter=True,
         retryable_exceptions=(

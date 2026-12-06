@@ -1,252 +1,188 @@
 # Distributed Legal RAG System
 
-A production-grade distributed Retrieval-Augmented Generation (RAG) system for
-legal document question answering. Sharded vector search across 3 C++ database
-nodes with consistent hashing, PostgreSQL/pgvector, FastAPI, and React.
+Retrieval-Augmented Generation over a legal corpus, with sharded vector search
+across three C++ shard nodes placed by consistent hashing. The same code runs
+in two modes:
+
+| Mode | Where | Transport | Vector storage |
+|------|-------|-----------|----------------|
+| **Serverless** (production) | AWS Lambda, `ap-south-1`; **scales to zero** | `lambda:Invoke` | In-memory shard snapshots loaded from S3 |
+| **Local** (development) | `docker-compose` | Length-prefixed JSON over TCP | PostgreSQL 16 + pgvector (one per shard) |
+
+The production design targets **10,000 users each sending one query every
+5 seconds (2,000 req/s)**. When idle it costs nothing beyond storage. See
+[docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md).
 
 - **Frontend (Vercel):** https://distributed-legal-rag.vercel.app
-- **Backend (AWS):** https://nimish-legal-rag.duckdns.org (single t3.micro + 2 GB swap)
+- **Corpus:** [isaacus/legal-rag-bench](https://huggingface.co/datasets/isaacus/legal-rag-bench):
+  passages from the Victorian (Australia) Criminal Charge Book
 
 ---
 
 ## Architecture
 
+### Serverless (production)
+
 ```
-┌──────────────────────────────────────────────────────────────────────┐
-│  React SPA (Vercel)  https://distributed-legal-rag.vercel.app        │
-└───────────────────────────────┬──────────────────────────────────────┘
-                                │ HTTPS
-┌───────────────────────────────▼──────────────────────────────────────┐
-│  EC2 t3.micro (1 GB RAM + 2 GB swap) - $0 Free Tier / ~$7.50/mo       │
-│                                                                      │
-│  Nginx :443 ──▶ FastAPI Gateway :8000 ──TCP──▶ C++ Router :8080      │
-│                                            (consistent hashing)       │
-│                          ┌───────────────┬───────────────┐           │
-│                          ▼               ▼               ▼           │
-│                     cpp_db_0        cpp_db_1        cpp_db_2         │
-│                       :8081           :8081           :8081          │
-│                          └───────────────┼───────────────┘           │
-│                                          ▼                           │
-│                              PostgreSQL 16 + pgvector :5432           │
-└──────────────────────────────────────────────────────────────────────┘
+React SPA (Vercel) ──HTTPS──▶ Lambda Function URL (CORS, reserved-concurrency cap → 429)
+  gateway Lambda  — FastAPI via Lambda Web Adapter
+    answer cache (LRU → DynamoDB, TTL)  ── hit ──▶ response
+    ONNX all-MiniLM-L6-v2 embedding (384-d, fastembed)
+    lambda:Invoke ─▶ router Lambda (C++)
+                       ├─ parallel Invoke ─▶ shard-0 Lambda (C++)  ┐ snapshots of
+                       ├─ parallel Invoke ─▶ shard-1 Lambda (C++)  ├ s3://…/corpus/<version>/
+                       └─ parallel Invoke ─▶ shard-2 Lambda (C++)  ┘ (RF = 2)
+                       merge: dedupe by id, top-k, `partial` if a shard failed
+    OpenAI gpt-4o-mini (or LLM_MODE=mock)
 ```
 
-Production runs **one shared PostgreSQL** instance; the three C++ nodes shard
-the *write/read path* by consistent hashing and fan search out to all of them.
-Local development runs **three separate PostgreSQL instances** so sharding can
-be observed end to end.
+### Local (docker-compose)
 
-### Key Components
+```
+React (Vite/nginx :5173) ─▶ FastAPI gateway :8000 ──TCP──▶ C++ router :8080
+                                                    ├─▶ cpp_database_0 :8081 ─▶ postgres_0
+                                                    ├─▶ cpp_database_1 :8082 ─▶ postgres_1
+                                                    └─▶ cpp_database_2 :8083 ─▶ postgres_2
+Prometheus :9090 · Grafana :3000 · exporters
+```
 
 | Component | Technology | Purpose |
 |-----------|------------|---------|
-| **Frontend** | React 18 + Vite | Chat UI, deployed on Vercel |
-| **API Gateway** | FastAPI + Uvicorn | REST API, LLM orchestration, rate limiting |
-| **Router** | C++17 (TCP) | Consistent hashing, scatter-gather search, broadcast deletes |
-| **Database Nodes** | C++17 + libpqxx | 3 shards, pgvector HNSW index, binary protocol |
-| **Vector DB** | PostgreSQL 16 + pgvector | 384-dim embeddings, cosine similarity |
-| **Embeddings** | sentence-transformers/all-MiniLM-L6-v2 | 384-dim, async inference |
-| **LLM** | OpenAI GPT-4o-mini | RAG generation |
-| **Monitoring** | Prometheus + Grafana | Local development observability |
+| Frontend | React 18 + Vite | Chat UI, deployed on Vercel |
+| API gateway | FastAPI | Embedding, answer cache, fail-fast concurrency limit, LLM orchestration |
+| Router | C++17 | Consistent hashing, scatter-gather search, replicated writes (TCP mode) |
+| Shard nodes | C++17 | pgvector-backed (TCP mode) or in-memory AVX2 scan (Lambda mode) |
+| Embeddings | all-MiniLM-L6-v2 via ONNX (fastembed) | 384-d, shared by ingestion and query time (`rag_common/`) |
+| LLM | OpenAI gpt-4o-mini | Answer generation with `[n]` citations |
+| Infra | AWS SAM (`infra/`) | Lambda, S3, DynamoDB, budget alert |
 
 ---
 
-## Quick Start (Local Development)
+## Quick start (local)
 
-### Prerequisites
-- Docker 24+ and Docker Compose v2
-- Python 3.11+ (for ingestion/tests)
-- Node.js 18+ (for frontend tests)
-- k6 (optional, for load testing)
+Prerequisites: Docker with the standalone **docker-compose** v2 binary,
+Python 3.11+, Node 18+, CMake + g++ (for the C++ unit tests).
 
-### 1. Configure
 ```bash
-cp .env.example .env
-# Add your OpenAI API key to .env
-```
-
-### 2. Start the full stack
-```bash
-make up
-```
-This starts three independent PostgreSQL shards, the C++ router, the API
-gateway, the frontend, Prometheus, Grafana, and the metric exporters. Wait
-~30 seconds for health checks to pass.
-
-### 3. Ingest legal data
-```bash
-make ingest
-```
-Downloads the `isaacus/legal-rag-bench` corpus (Victorian Criminal Charge Book
-passages), chunks it, embeds it with MiniLM (384-d), and loads it through the
-router.
-
-### 4. Test the system
-```bash
+cp .env.example .env            # add OPENAI_API_KEY, or keep LLM_MODE=mock
+make up                         # postgres ×3, db nodes ×3, router, gateway, frontend, monitoring
+make ingest                     # fetch → chunk → embed → load through the router
 make health
 
-curl -X POST http://localhost:8000/api/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What is the statute of limitations for contract disputes in California?"}'
+curl -X POST http://localhost:8000/api/ask -H 'Content-Type: application/json' \
+  -d '{"question": "What must the prosecution prove for the offence of theft?"}'
+```
 
-# Frontend:  http://localhost:5173
-# Grafana:   http://localhost:3000 (admin/admin)
+- Frontend: http://localhost:5173
+- Grafana: http://localhost:3000 (admin/admin)
+
+### Serverless parity check (local)
+
+Runs the actual Lambda images through the Runtime Interface Emulator, using
+snapshots built from your local ingestion:
+
+```bash
+INGEST_TARGET=snapshots make ingest   # writes data_ingestion/data/embedded_chunks.json
+make shards                           # consistent-hash snapshots → data_ingestion/data/shards/
+make serverless-up                    # gateway on :8001 using SEARCH_BACKEND=lambda
+make serverless-health
 ```
 
 ---
 
-## TCP Binary Protocol
+## Protocol
 
-All C++ services communicate over TCP with a length-prefixed JSON frame. The
-length prefix is a **big-endian** `uint32_t` (network byte order).
+Both modes speak the same JSON protocol. Over TCP each message is framed as
+`[uint32 big-endian length][JSON]`.
 
 ```
-Frame: [uint32_t length (big-endian)][JSON payload]
-
-INSERT:       {"op":"insert","id":"<uuid>","text":"...","embedding":[384 floats],"metadata":{}}
-BATCH_INSERT: {"op":"batch_insert","chunks":[{...}, ...]}
 SEARCH:       {"op":"search","embedding":[384 floats],"top_k":10,"filter":{}}
-DELETE:       {"op":"delete","ids":["<uuid>", ...]}
+INSERT:       {"op":"insert","id":"<uuid>","text":"...","embedding":[...],"metadata":{}}   (TCP mode)
+BATCH_INSERT: {"op":"batch_insert","chunks":[{...}, ...]}                                (TCP mode)
+DELETE:       {"op":"delete","ids":["<uuid>", ...]}                                       (TCP mode)
 HEALTH:       {"op":"health"}
 
-RESPONSE:     {"status":"ok","results":[{"id":"<uuid>","text":"...","score":0.92,"metadata":{}}],"partial":false}
+RESPONSE:     {"status":"ok","results":[{"id":"…","text":"…","score":0.92,"metadata":{}}],"partial":false}
 ERROR:        {"status":"error","code":"INVALID_ARG|UPSTREAM_FAILED|INTERNAL","message":"..."}
 ```
 
-IDs must be valid UUIDs (`legal_chunks.id` is a PostgreSQL `UUID`).
+How the router handles each operation:
+- **search:** queries every healthy shard, dedupes by id (keeping the highest
+  score) and returns the top-k. `partial` is true if any shard failed.
+- **insert / batch_insert:** each chunk goes to the 2 shards its own id hashes
+  to (primary + replica). A batch can therefore fan out to every shard.
+- **delete:** broadcast to every shard.
 
-### Router semantics
-- **search** is a scatter-gather: the router queries every healthy shard,
-  deduplicates results by id (keeping the highest score), sorts by score, and
-  returns the top-k. The `partial` flag is `true` if any shard failed.
-- **insert / batch_insert** are written to the primary shard and its replica.
-- **delete** is broadcast to every shard.
-- **health** is answered locally by the router.
+In Lambda mode the corpus is immutable: the ingestion workflow publishes a new
+snapshot version instead of writing in place.
 
----
-
-## Consistent Hashing
-
-- **Algorithm:** SHA-256(key) → uint64
-- **Virtual nodes:** 50 per physical shard (150 total)
-- **Replication factor:** 2 (primary + replica)
-- **Health checks:** TCP ping every 10s; a node is marked unhealthy after 3
-  consecutive failures
+Consistent hashing details:
+- SHA-256 hash, 50 virtual nodes per shard;
+- replication factor 2;
+- the TCP router marks a shard unhealthy after 3 failed checks, 10 s apart.
 
 ---
 
-## Configuration
+## Configuration (gateway)
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | 384-dim embedding model |
-| `EMBEDDING_DEVICE` | `cpu` | Embedding device |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Generation model |
-| `RATE_LIMIT_CONCURRENT` | `2` | Max concurrent `/api/ask` requests |
-| `CORS_ORIGINS` | Vercel origin | Allowed browser origins (from `.env`) |
-| `CORS_ORIGIN_REGEX` | _(empty)_ | Optional regex for Vercel preview deployments |
-| `API_KEY` | _(empty)_ | Optional gateway API key (unset = open) |
+| `SEARCH_BACKEND` | `tcp` | `tcp` (local router) or `lambda` (router Lambda) |
+| `LLM_MODE` | `openai` | `mock` for load tests |
+| `ANSWER_CACHE` / `ANSWER_CACHE_TABLE` | `on` / _(empty)_ | In-process LRU, plus DynamoDB when a table is set |
+| `RATE_LIMIT_CONCURRENT` | `64` | Concurrent embed+search+LLM requests per worker |
+| `QUEUE_TIMEOUT_SECONDS` | `5` | Wait for a slot before failing fast with 503 |
+| `UVICORN_WORKERS` | `1` | Worker processes (local stack uses 6) |
+| `ROUTER_POOL_SIZE` | `32` | TCP connections per worker; keep workers × pool below the router's threads |
+| `CORS_MODE` | `app` | `none` when CORS is set on the Lambda Function URL |
+| `API_KEY` | _(empty)_ | Optional `X-API-Key` check. Not a secret if the browser sends it. |
 
 ---
 
-## Development Commands
+## Development commands
 
 ```bash
-make help           # Show all commands
-make build          # Build all images
-make up             # Start local stack
-make down           # Stop stack
-make logs           # Follow logs
-make test           # Run all tests (C++ + Python + frontend)
-make ingest         # Run ingestion pipeline
-make health         # Health checks
-make clean          # Remove everything
+make help            # all commands
+make up / make down  # local stack
+make test            # C++ (database, router, serverless core) + Python + frontend
+make ingest          # ingestion into the local router (INGEST_TARGET=snapshots for Lambda)
+make shards          # build shard snapshots with cpp_serverless/build/shard_builder
+make build-serverless
+make sam-validate    # needs the AWS SAM CLI
 ```
-
----
 
 ## Deployment
 
-### One-time AWS setup
-```bash
-aws configure
-./deployment/aws_setup.sh   # VPC, subnets, SG, t3.micro, IAM role, key pair
-```
+Covered in [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md):
+- the one-time bootstrap (Lambda concurrency quota, ECR, GitHub OIDC role, SSM key);
+- CI deploys (after tests pass on `main`);
+- corpus publishing (`ingest.yml`);
+- the 2,000 req/s load test against the isolated `loadtest` stack;
+- cost guardrails and teardown.
 
-### Secrets (file-based, no Swarm)
-On the EC2 host:
-```bash
-mkdir -p secrets && chmod 700 secrets
-printf '%s' "$DB_PASSWORD"    > secrets/DB_PASSWORD
-printf '%s' "$OPENAI_API_KEY" > secrets/openai_api_key
-printf '%s' "$API_KEY"        > secrets/api_key   # optional
-```
+## Cost (ap-south-1, approximate)
 
-### GitHub Actions
-1. Add repository secrets: `EC2_HOST`, `EC2_SSH_KEY`, `DB_PASSWORD`,
-   `OPENAI_API_KEY`, `API_KEY` (optional), `GHCR_TOKEN` (only if packages are
-   private).
-2. Push to `main` → images are built and pushed to GHCR, then pulled and
-   deployed on EC2.
-3. Manual workflows: `ingest.yml` (runs ingestion on EC2), `load-test.yml`.
+| Scenario | Cost |
+|----------|------|
+| Idle | **$0 compute.** Storage (S3, DynamoDB, ECR, 7-day logs) ≈ $1–3/yr |
+| Low traffic (≤ ~200k questions/month) | Within the Lambda always-free tier → ≈ $5–20/yr, plus OpenAI usage |
+| One 15-minute 2,000 req/s load test (mock LLM) | ≈ $5 |
 
-### Database schema migration (768-d → 384-d)
-The embedding dimension changed from 768 (`all-mpnet-base-v2`) to 384
-(`all-MiniLM-L6-v2`). `init_db.sql` uses `CREATE TABLE IF NOT EXISTS`, so an
-existing `pgdata` volume keeps the old `VECTOR(768)` column and ingestion will
-fail on a dimension mismatch. Reset the volume before the first deploy:
-```bash
-docker compose -f docker-compose.prod.yml down -v
-docker compose -f docker-compose.prod.yml up -d
-```
+## Monitoring (local)
 
-### SSL (Let's Encrypt)
-```bash
-sudo docker run --rm --network host \
-  -v "$(pwd)/certbot/conf:/etc/letsencrypt" \
-  certbot/certbot certonly --standalone --preferred-challenges http \
-  certbot/certbot certonly --webroot -w /var/www/certbot \
-  -d nimish-legal-rag.duckdns.org
-```
+Prometheus (http://localhost:9090) and Grafana (http://localhost:3000)
+dashboards cover:
+- host RAM, swap and CPU;
+- gateway request rate, latency and answer-cache hits;
+- LLM tokens;
+- Postgres stats and container memory.
 
----
-
-## Monitoring (Local Only)
-
-| Service | URL | Credentials |
-|---------|-----|-------------|
-| Prometheus | http://localhost:9090 | - |
-| Grafana | http://localhost:3000 | admin / admin |
-
-The dashboard (provisioned from `grafana-dashboard.json`) shows host
-RAM/swap/CPU (node-exporter), API Gateway and LLM metrics, Postgres stats
-(postgres_exporter), container memory (cAdvisor), and scrape health.
-
----
-
-## Cost Breakdown
-
-| Resource | Monthly Cost (ap-south-1) |
-|----------|---------------------------|
-| EC2 t3.micro (24/7) | $7.50 (Free Tier: $0 first 12 months) |
-| EBS 16 GB | ~$1.60 |
-| Data transfer (est.) | $1-5 |
-| **Total** | **~$10-15/mo** ($0 on Free Tier) |
-
-The 16 GB root volume is recommended because CPU-only PyTorch keeps the API
-image near 1 GB; `docker image prune -f` is run after each deploy.
-
----
-
-## License
-
-MIT License - see LICENSE file for details.
-
----
+In AWS, use the built-in Lambda metrics in CloudWatch: invocations, duration,
+throttles and `ConcurrentExecutions`.
 
 ## Acknowledgments
 
-- [pgvector](https://github.com/pgvector/pgvector) for vector similarity in PostgreSQL
-- [sentence-transformers](https://www.sbert.net/) for embeddings
-- [Legal RAG Bench](https://huggingface.co/datasets/isaacus/legal-rag-bench) for the legal corpus
-- [OpenAI](https://openai.com/) for GPT-4o-mini
+- [pgvector](https://github.com/pgvector/pgvector)
+- [fastembed](https://github.com/qdrant/fastembed) and [sentence-transformers](https://www.sbert.net/)
+- [Legal RAG Bench](https://huggingface.co/datasets/isaacus/legal-rag-bench)
+- [OpenAI](https://openai.com/)

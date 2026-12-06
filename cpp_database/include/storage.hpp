@@ -5,9 +5,16 @@
 #include <vector>
 #include <memory>
 #include <chrono>
+#include <stdexcept>
 #include <nlohmann/json.hpp>
 
 using json = nlohmann::json;
+
+// Thrown by storage backends for caller errors (bad input, unsupported
+// operation). handle_op() maps it to the INVALID_ARG protocol error code.
+struct InvalidArgument : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 struct SearchResult {
     std::string id;

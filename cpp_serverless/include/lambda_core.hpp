@@ -1,0 +1,49 @@
+#ifndef LAMBDA_CORE_HPP
+#define LAMBDA_CORE_HPP
+
+#include "in_memory_storage.hpp"
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+// AWS-SDK-free request logic for the serverless router and shard Lambdas.
+// lambda_main.cpp wires these to the Lambda runtime, S3 and lambda:Invoke;
+// the unit tests drive them with fakes.
+
+// Invoke a shard function synchronously. Returns the response payload, or
+// std::nullopt on any transport error, timeout or function error.
+using InvokeFn = std::function<std::optional<std::string>(const std::string& function_name,
+                                                          const std::string& payload)>;
+
+// Router role. Accepts the same protocol as the TCP router:
+//   search -> scatter to every shard in parallel, merge (dedupe by id,
+//             top-k, `partial` when a shard fails)
+//   health -> probe every shard
+//   insert / batch_insert / delete -> INVALID_ARG: in serverless mode the
+//             corpus is immutable; publish a new snapshot version instead.
+std::string route_request(const std::string& raw_request,
+                          const std::vector<std::string>& shard_functions,
+                          const InvokeFn& invoke);
+
+// Shard role: serves one in-memory snapshot. If the snapshot failed to load,
+// every request (including health) reports the load error so the router
+// marks the shard unhealthy instead of returning silently empty results.
+class ShardService {
+public:
+    explicit ShardService(std::unique_ptr<InMemoryStorage> storage);
+    explicit ShardService(std::string load_error);
+
+    std::string handle(const std::string& raw_request);
+    bool ready() const { return storage_ != nullptr; }
+
+private:
+    std::unique_ptr<InMemoryStorage> storage_;
+    std::string load_error_;
+};
+
+// Split "a,b, c" into {"a","b","c"}, dropping empty entries.
+std::vector<std::string> split_csv(const std::string& csv);
+
+#endif
