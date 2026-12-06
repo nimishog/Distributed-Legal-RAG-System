@@ -11,35 +11,22 @@ RUN dnf install -y gcc-c++ cmake git make tar xz libcurl-devel openssl-devel zli
     && dnf clean all
 
 ARG AWS_LAMBDA_CPP_VERSION=v1.0.1
-ARG AWS_SDK_CPP_VERSION=1.11.400
 
 WORKDIR /deps
-# Lambda runtime client (custom runtime API).
-RUN git clone --depth 1 --branch ${AWS_LAMBDA_CPP_VERSION} https://github.com/awslabs/aws-lambda-cpp.git \
+# Lambda runtime client (custom runtime API) -- a small library. AWS calls
+# themselves (lambda:Invoke, s3:GetObject) are SigV4-signed by libcurl, so the
+# much larger aws-sdk-cpp is not needed.
+RUN git config --global http.version HTTP/1.1 \
+    && for attempt in 1 2 3 4 5; do \
+         rm -rf aws-lambda-cpp; \
+         git clone --depth 1 --branch ${AWS_LAMBDA_CPP_VERSION} https://github.com/awslabs/aws-lambda-cpp.git && break; \
+         echo "clone attempt ${attempt} failed, retrying" >&2; sleep $((attempt * 5)); \
+       done \
     && cmake -S aws-lambda-cpp -B aws-lambda-cpp/build \
          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX=/opt/deps \
     && cmake --build aws-lambda-cpp/build -j"$(nproc)" \
     && cmake --install aws-lambda-cpp/build \
     && rm -rf aws-lambda-cpp
-
-# AWS SDK: only the Lambda and S3 clients, static. The recursive clone (CRT
-# submodules) is large; HTTP/1.1 plus retries survives flaky connections that
-# reset long HTTP/2 streams.
-RUN git config --global http.version HTTP/1.1 \
-    && for attempt in 1 2 3 4 5; do \
-         rm -rf aws-sdk-cpp; \
-         git clone --depth 1 --branch ${AWS_SDK_CPP_VERSION} --recurse-submodules --shallow-submodules \
-             https://github.com/aws/aws-sdk-cpp.git && break; \
-         echo "clone attempt ${attempt} failed, retrying" >&2; sleep $((attempt * 10)); \
-       done \
-    && test -f aws-sdk-cpp/CMakeLists.txt \
-    && cmake -S aws-sdk-cpp -B aws-sdk-cpp/build \
-         -DCMAKE_BUILD_TYPE=Release -DBUILD_ONLY="lambda;s3" -DBUILD_SHARED_LIBS=OFF \
-         -DENABLE_TESTING=OFF -DAUTORUN_UNIT_TESTS=OFF -DCPP_STANDARD=17 \
-         -DCMAKE_INSTALL_PREFIX=/opt/deps \
-    && cmake --build aws-sdk-cpp/build -j"$(nproc)" \
-    && cmake --install aws-sdk-cpp/build \
-    && rm -rf aws-sdk-cpp
 
 FROM deps AS build
 WORKDIR /src
@@ -50,9 +37,14 @@ COPY cpp_router/src cpp_router/src
 COPY cpp_serverless/CMakeLists.txt cpp_serverless/CMakeLists.txt
 COPY cpp_serverless/include cpp_serverless/include
 COPY cpp_serverless/src cpp_serverless/src
+COPY cpp_serverless/tests cpp_serverless/tests
+# Builds the Lambda bootstrap and runs the unit tests (including the SigV4 /
+# HTTP client tests against a local server) on the exact runtime OS, so a
+# broken client never produces an image.
 RUN cmake -S cpp_serverless -B build \
-        -DCMAKE_BUILD_TYPE=Release -DBUILD_LAMBDA=ON -DBUILD_TESTS=OFF -DCMAKE_PREFIX_PATH=/opt/deps \
-    && cmake --build build -j"$(nproc)" --target bootstrap shard_builder \
+        -DCMAKE_BUILD_TYPE=Release -DBUILD_LAMBDA=ON -DBUILD_TESTS=ON -DCMAKE_PREFIX_PATH=/opt/deps \
+    && cmake --build build -j"$(nproc)" --target bootstrap shard_builder run_tests run_http_tests \
+    && ctest --test-dir build --output-on-failure \
     && strip build/bootstrap build/shard_builder
 
 FROM amazonlinux:2023

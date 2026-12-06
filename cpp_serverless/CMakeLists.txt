@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(BUILD_LAMBDA "Build the Lambda bootstrap (needs aws-lambda-cpp + aws-sdk-cpp)" OFF)
+option(BUILD_LAMBDA "Build the Lambda bootstrap (needs aws-lambda-cpp + libcurl)" OFF)
 option(BUILD_TESTS "Build unit tests" ON)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -56,11 +56,26 @@ target_link_libraries(rag_core PUBLIC nlohmann_json::nlohmann_json OpenSSL::Cryp
 add_executable(shard_builder src/shard_builder.cpp)
 target_link_libraries(shard_builder PRIVATE rag_core)
 
+# AWS calls (lambda:Invoke, s3:GetObject) use libcurl's built-in SigV4
+# signing instead of aws-sdk-cpp: no large SDK download or compile.
+if(BUILD_LAMBDA)
+    find_package(CURL 7.75 REQUIRED)
+else()
+    find_package(CURL 7.75 QUIET)
+endif()
+
+if(CURL_FOUND)
+    add_library(aws_http STATIC src/aws_http.cpp)
+    target_include_directories(aws_http PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(aws_http PUBLIC CURL::libcurl)
+else()
+    message(STATUS "libcurl development files not found: skipping aws_http and its tests")
+endif()
+
 if(BUILD_LAMBDA)
     find_package(aws-lambda-runtime REQUIRED)
-    find_package(AWSSDK REQUIRED COMPONENTS lambda s3)
     add_executable(bootstrap src/lambda_main.cpp)
-    target_link_libraries(bootstrap PRIVATE rag_core AWS::aws-lambda-runtime ${AWSSDK_LINK_LIBRARIES})
+    target_link_libraries(bootstrap PRIVATE rag_core aws_http AWS::aws-lambda-runtime)
 endif()
 
 if(BUILD_TESTS)
@@ -75,4 +90,10 @@ if(BUILD_TESTS)
     add_executable(run_tests tests/test_shard_assignment.cpp tests/test_lambda_core.cpp)
     target_link_libraries(run_tests PRIVATE rag_core gtest_main)
     add_test(NAME ServerlessTests COMMAND run_tests)
+
+    if(CURL_FOUND)
+        add_executable(run_http_tests tests/test_aws_http.cpp)
+        target_link_libraries(run_http_tests PRIVATE aws_http OpenSSL::Crypto Threads::Threads gtest_main)
+        add_test(NAME AwsHttpTests COMMAND run_http_tests)
+    endif()
 endif()

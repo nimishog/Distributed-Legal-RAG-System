@@ -38,7 +38,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ pkg-config libssl-dev libpq-dev postgresql-client
+          sudo apt-get install -y cmake g++ pkg-config libssl-dev libpq-dev libcurl4-openssl-dev postgresql-client
 
       - name: Apply schema
         env:
@@ -57,7 +57,7 @@ jobs:
           cmake --build cpp_router/build --parallel
           ctest --test-dir cpp_router/build --output-on-failure
 
-      - name: Build and test cpp_serverless (shared core, no AWS SDK)
+      - name: Build and test cpp_serverless (shared core + libcurl SigV4 client)
         run: |
           cmake -S cpp_serverless -B cpp_serverless/build -DBUILD_TESTS=ON
           cmake --build cpp_serverless/build --parallel
