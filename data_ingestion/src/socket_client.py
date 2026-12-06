@@ -11,7 +11,9 @@ from src.utils.retry import retry_with_backoff_sync as retry_with_backoff, get_c
 ROUTER_HOST = os.getenv("ROUTER_HOST", "cpp_router")
 ROUTER_PORT = int(os.getenv("ROUTER_PORT", "8080"))
 BATCH_SIZE = int(os.getenv("INSERT_BATCH_SIZE", "100"))
-MAX_INGESTION_CHUNKS = int(os.getenv("MAX_INGESTION_CHUNKS", "1000"))
+from src.limits import apply_limit, max_chunks
+
+MAX_INGESTION_CHUNKS = max_chunks()  # None = full corpus
 
 RETRY_MAX_ATTEMPTS = int(os.getenv("RETRY_MAX_ATTEMPTS", "3"))
 RETRY_BASE_DELAY = float(os.getenv("RETRY_BASE_DELAY", "1.0"))
@@ -115,7 +117,7 @@ def main():
     with open(INPUT_FILE, encoding="utf-8") as f:
         chunks = json.load(f)
 
-    chunks = chunks[:MAX_INGESTION_CHUNKS]
+    chunks = list(apply_limit(chunks, MAX_INGESTION_CHUNKS))
     print(f"Inserting {len(chunks)} chunks into router at {ROUTER_HOST}:{ROUTER_PORT}...")
 
     for i in range(0, len(chunks), BATCH_SIZE):

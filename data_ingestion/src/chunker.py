@@ -6,7 +6,9 @@ import hashlib
 from pathlib import Path
 from typing import List, Dict, Any
 
-MAX_CHUNKS = int(os.getenv("MAX_INGESTION_CHUNKS", "1000"))
+from src.limits import describe, max_chunks
+
+MAX_CHUNKS = max_chunks()  # None = full corpus
 # Sizes are in words. all-MiniLM-L6-v2 truncates at 256 word-pieces (~190
 # English words; legal text tokenises denser), so chunks are kept well below
 # that limit -- otherwise the tail of every chunk is silently not embedded.
@@ -98,11 +100,11 @@ def main():
     all_chunks = []
     for doc in documents:
         all_chunks.extend(chunk_document(doc))
-        if len(all_chunks) >= MAX_CHUNKS:
+        if MAX_CHUNKS is not None and len(all_chunks) >= MAX_CHUNKS:
             all_chunks = all_chunks[:MAX_CHUNKS]
             break
 
-    print(f"Created {len(all_chunks)} chunks (max: {MAX_CHUNKS})")
+    print(f"Created {len(all_chunks)} chunks (limit: {describe(MAX_CHUNKS)})")
 
     OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:

@@ -19,7 +19,7 @@ RUN python3 -m rag_common.download_model
 
 COPY data_ingestion/src/ ./src/
 
-ENV MAX_INGESTION_CHUNKS=1000 \
+ENV MAX_INGESTION_CHUNKS=0 \
     EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2 \
     EMBEDDING_BATCH_SIZE=32 \
     ROUTER_HOST=cpp_router \

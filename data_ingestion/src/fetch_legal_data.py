@@ -4,7 +4,10 @@ from pathlib import Path
 from typing import List, Dict, Any
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
-MAX_CHUNKS = int(os.getenv("MAX_INGESTION_CHUNKS", "1000"))
+from src.limits import apply_limit, max_chunks
+
+MAX_CHUNKS = max_chunks()  # None = full corpus
+FALLBACK_DOCS = 1000       # size of the synthetic sample set (ALLOW_FALLBACK=1 only)
 
 def fetch_legalbench() -> List[Dict[str, Any]]:
     """Download a maintained legal passage corpus from HuggingFace datasets.
@@ -41,7 +44,7 @@ def fetch_legalbench() -> List[Dict[str, Any]]:
                 })
 
         print(f"Loaded {len(documents)} documents from legal-rag-bench")
-        return documents[:MAX_CHUNKS]
+        return list(apply_limit(documents, MAX_CHUNKS))
 
     except Exception as e:
         print(f"Failed to load legal-rag-bench: {e}")
@@ -97,7 +100,7 @@ def fetch_local_fallback() -> List[Dict[str, Any]]:
     # identical text would produce duplicate ids and break batch_insert's
     # ON CONFLICT DO UPDATE (which cannot affect the same row twice).
     docs = []
-    for i in range(MAX_CHUNKS):
+    for i in range(MAX_CHUNKS or FALLBACK_DOCS):
         sample = samples[i % len(samples)]
         doc = dict(sample)
         doc["text"] = sample["text"] + f" [reference {i}]"

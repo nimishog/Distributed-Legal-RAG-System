@@ -80,13 +80,13 @@ the cap also limits spend.
 * **loadtest.** This is an isolated copy with the mock LLM and a higher
   concurrency cap. It costs nothing while idle:
   ```bash
-  gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f gateway_reserved_concurrency=500
+  gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f answer_cache=off -f gateway_reserved_concurrency=500
   ```
 
 ## Ingest (publish a corpus version)
 
 ```bash
-gh workflow run ingest.yml -f stage=prod -f max_chunks=10000
+gh workflow run ingest.yml -f stage=prod   # max_chunks defaults to 0 = full corpus
 ```
 
 The workflow runs fetch → chunk → embed on the GitHub runner, builds the 3
@@ -94,6 +94,17 @@ shard snapshots with `shard_builder`, uploads them to
 `s3://<bucket>/corpus/<version>/`, then updates the stack's `CorpusVersion`.
 
 A new stack returns `503` from `/health` until its first ingestion has run.
+
+## Retrieval benchmark
+
+After ingesting, measure retrieval quality against the deployed stack:
+
+```bash
+make eval URL=<GatewayUrl> LABEL="lambda prod"
+```
+
+The script sends the 100 legal-rag-bench questions to `POST /api/search` and
+reports recall@k and MRR.
 
 ## Frontend
 

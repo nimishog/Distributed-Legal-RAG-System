@@ -29,6 +29,15 @@ Parameters:
     Type: String
     AllowedValues: [openai, mock]
     Default: openai
+  AnswerCache:
+    Type: String
+    AllowedValues: ["on", "off"]
+    Default: "on"
+    Description: >
+      Answer cache (in-process LRU + DynamoDB). Keep "on" in prod to avoid
+      repeat OpenAI calls. Use "off" for load tests: with unique questions
+      every request would write a 2-4 KB item, exceeding a new on-demand
+      table's initial write capacity, and it would skew latency numbers.
   OpenAIKeyParameter:
     Type: String
     Default: /legal-rag/openai_api_key
@@ -210,6 +219,7 @@ Resources:
           SEARCH_BACKEND: lambda
           ROUTER_FUNCTION_NAME: !Ref RouterFunction
           ROUTER_INVOKE_TIMEOUT: "5"
+          ANSWER_CACHE: !Ref AnswerCache
           ANSWER_CACHE_TABLE: !Ref AnswerCacheTable
           CORPUS_VERSION: !Ref CorpusVersion
           LLM_MODE: !Ref LlmMode

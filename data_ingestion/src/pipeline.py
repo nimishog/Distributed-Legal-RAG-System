@@ -44,7 +44,8 @@ def main():
         sys.exit(2)
 
     print("Starting Legal RAG Data Ingestion Pipeline")
-    print(f"Max chunks: {os.getenv('MAX_INGESTION_CHUNKS', '1000')}")
+    limit = os.getenv("MAX_INGESTION_CHUNKS", "0")
+    print(f"Max chunks: {'full corpus' if limit in ('', '0') else limit}")
 
     for name, module in steps:
         if not run_step(name, module):

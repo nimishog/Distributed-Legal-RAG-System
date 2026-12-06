@@ -8,7 +8,8 @@ from openai import OpenAIError, RateLimitError
 
 from ..config import get_settings
 from ..dependencies import get_answer_cache, get_llm_client, get_router_client, get_semaphore
-from ..schemas.models import AskRequest, AskResponse, Citation
+from ..schemas.models import AskRequest, AskResponse, Citation, SearchRequest, SearchResponse
+from ..schemas.models import SearchResult as SearchHit
 from ..services.answer_cache import AnswerCache
 from ..services.db_client import RouterError
 from ..services.llm_client import LLMClient
@@ -241,3 +242,70 @@ async def ask_question(
 
     finally:
         semaphore.release()
+
+
+def _search_backend_error(e: Exception) -> HTTPException:
+    """Map a search-path failure to the same HTTP semantics as /ask."""
+    if isinstance(e, CircuitBreakerOpenError):
+        return _error(503, "Search service temporarily unavailable (circuit open)", "circuit_open", retry_after=5)
+    if isinstance(e, RouterError):
+        DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type=e.code).inc()
+        return _error(502, "Search service returned an error", "router_error")
+    if isinstance(e, TimeoutError):
+        DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type="timeout").inc()
+        return _error(504, "Search service timed out", "timeout")
+    if isinstance(e, ConnectionError):
+        DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type="connection_error").inc()
+        return _error(503, "Search service unavailable", "connection_error", retry_after=1)
+    logger.exception(f"Internal error: {e}")
+    return _error(500, "Internal server error", "internal_error")
+
+
+@router.post("/search", response_model=SearchResponse)
+async def search(
+    search_request: SearchRequest,
+    router_client=Depends(get_router_client),
+    llm_client: LLMClient = Depends(get_llm_client),
+    semaphore: asyncio.Semaphore = Depends(get_semaphore),
+):
+    """Retrieval only: embedding + sharded vector search, no LLM, no cache.
+
+    Used by the retrieval benchmark (eval/retrieval_eval.py) and for
+    measuring search throughput independently of the LLM.
+    """
+    start_time = time.perf_counter()
+    if not search_request.question.strip():
+        raise _error(400, "Question cannot be empty", "bad_request")
+
+    try:
+        await asyncio.wait_for(semaphore.acquire(), timeout=get_settings().queue_timeout_seconds)
+    except asyncio.TimeoutError:
+        raise _error(503, "Server busy, please retry", "server_busy", retry_after=1)
+
+    try:
+        embed_start = time.perf_counter()
+        embedding = await asyncio.to_thread(llm_client.embed_query, search_request.question)
+        embed_latency = (time.perf_counter() - embed_start) * 1000
+
+        search_start = time.perf_counter()
+        outcome = await router_client.search(embedding=embedding, top_k=search_request.top_k)
+        search_latency = (time.perf_counter() - search_start) * 1000
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _search_backend_error(e)
+    finally:
+        semaphore.release()
+
+    total_latency = (time.perf_counter() - start_time) * 1000
+    REQUEST_RATE.labels(method="POST", endpoint="/search", status="200").inc()
+    REQUEST_DURATION.labels(method="POST", endpoint="/search").observe(total_latency / 1000)
+    DEPENDENCY_LATENCY.labels(dependency="router", operation="search").observe(search_latency / 1000)
+
+    return SearchResponse(
+        results=[SearchHit(id=r.id, text=r.text, score=r.score, metadata=r.metadata) for r in outcome.results],
+        partial=outcome.partial,
+        embed_latency_ms=embed_latency,
+        search_latency_ms=search_latency,
+        total_latency_ms=total_latency,
+    )

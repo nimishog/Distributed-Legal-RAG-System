@@ -66,7 +66,7 @@ Python 3.11+, Node 18+, CMake + g++ (for the C++ unit tests).
 ```bash
 cp .env.example .env            # add OPENAI_API_KEY, or keep LLM_MODE=mock
 make up                         # postgres ×3, db nodes ×3, router, gateway, frontend, monitoring
-make ingest                     # fetch → chunk → embed → load through the router
+make ingest                     # full corpus (~4,900 passages) → chunk → embed → load via the router
 make health
 
 curl -X POST http://localhost:8000/api/ask -H 'Content-Type: application/json' \
@@ -75,6 +75,23 @@ curl -X POST http://localhost:8000/api/ask -H 'Content-Type: application/json' \
 
 - Frontend: http://localhost:5173
 - Grafana: http://localhost:3000 (admin/admin)
+
+### Retrieval benchmark
+
+`legal-rag-bench` ships 100 questions, each labelled with the passage that
+answers it. `make eval` sends them to the retrieval-only endpoint
+(`POST /api/search`: embedding + sharded search, no LLM). It reports:
+- **recall@1/3/5/10** (how often the right passage is in the top k);
+- **MRR@10** (how high it ranks);
+- client-side latency.
+
+```bash
+make eval                         # local stack
+make eval URL=<GatewayUrl>        # deployed stack
+```
+
+Results are written to `eval/results/retrieval-<timestamp>.json`. Ingest the
+full corpus first (the default), otherwise relevant passages may be missing.
 
 ### Serverless parity check (local)
 
@@ -129,7 +146,7 @@ Consistent hashing details:
 |----------|---------|---------|
 | `SEARCH_BACKEND` | `tcp` | `tcp` (local router) or `lambda` (router Lambda) |
 | `LLM_MODE` | `openai` | `mock` for load tests |
-| `ANSWER_CACHE` / `ANSWER_CACHE_TABLE` | `on` / _(empty)_ | In-process LRU, plus DynamoDB when a table is set |
+| `ANSWER_CACHE` / `ANSWER_CACHE_TABLE` | `on` / _(empty)_ | In-process LRU, plus DynamoDB when a table is set. Turn it off for load tests (`AnswerCache=off` in the stack). |
 | `RATE_LIMIT_CONCURRENT` | `64` | Concurrent embed+search+LLM requests per worker |
 | `QUEUE_TIMEOUT_SECONDS` | `5` | Wait for a slot before failing fast with 503 |
 | `UVICORN_WORKERS` | `1` | Worker processes (local stack uses 6) |
@@ -146,6 +163,7 @@ make help            # all commands
 make up / make down  # local stack
 make test            # C++ (database, router, serverless core) + Python + frontend
 make ingest          # ingestion into the local router (INGEST_TARGET=snapshots for Lambda)
+make eval            # retrieval benchmark (recall@k, MRR) against URL=... or localhost
 make shards          # build shard snapshots with cpp_serverless/build/shard_builder
 make build-serverless
 make sam-validate    # needs the AWS SAM CLI

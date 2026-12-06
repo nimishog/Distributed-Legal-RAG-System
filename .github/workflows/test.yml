@@ -89,6 +89,9 @@ jobs:
           pip install -r api_gateway/requirements-dev.txt
           cd api_gateway && python -m pytest tests/ -v
 
+      - name: Run retrieval benchmark tests
+        run: python -m pytest eval/tests -v
+
   infra:
     name: Lint CloudFormation
     runs-on: ubuntu-22.04

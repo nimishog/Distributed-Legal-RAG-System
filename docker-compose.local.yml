@@ -274,7 +274,7 @@ services:
     environment:
       - ROUTER_HOST=cpp_router
       - ROUTER_PORT=8080
-      - MAX_INGESTION_CHUNKS=${MAX_INGESTION_CHUNKS:-1000}
+      - MAX_INGESTION_CHUNKS=${MAX_INGESTION_CHUNKS:-0}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
       - EMBEDDING_BATCH_SIZE=${EMBEDDING_BATCH_SIZE:-32}
       - INGEST_TARGET=${INGEST_TARGET:-router}
@@ -288,7 +288,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 450M
+          memory: 2G  # full corpus: ~10-15k embedded chunks held in memory
 
   prometheus:
     image: prom/prometheus:v2.47.0

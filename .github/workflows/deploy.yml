@@ -22,6 +22,11 @@ on:
       gateway_reserved_concurrency:
         description: Max concurrent gateway instances (raise to ~500 for the 2,000 QPS test)
         default: "50"
+      answer_cache:
+        description: Answer cache (use off for load tests)
+        type: choice
+        options: ["on", "off"]
+        default: "on"
 
 permissions:
   id-token: write   # GitHub OIDC -> AWS role, no stored AWS keys
@@ -43,6 +48,7 @@ jobs:
       STAGE: ${{ github.event.inputs.stage || 'prod' }}
       LLM_MODE: ${{ github.event.inputs.llm_mode || 'openai' }}
       GATEWAY_CONCURRENCY: ${{ github.event.inputs.gateway_reserved_concurrency || '50' }}
+      ANSWER_CACHE: ${{ github.event.inputs.answer_cache || 'on' }}
       IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - name: Checkout
@@ -127,6 +133,7 @@ jobs:
               CppImageRepo="${{ steps.repos.outputs.cpp }}" \
               CorpusVersion="$CORPUS_VERSION" \
               LlmMode="$LLM_MODE" \
+              AnswerCache="$ANSWER_CACHE" \
               CorsOrigin="$CORS_ORIGIN" \
               GatewayReservedConcurrency="$GATEWAY_CONCURRENCY" \
               BudgetEmail="${BUDGET_EMAIL:-}"

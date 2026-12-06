@@ -6,7 +6,9 @@ import numpy as np
 
 from rag_common.embedding import Embedder, iter_batches
 
-MAX_CHUNKS = int(os.getenv("MAX_INGESTION_CHUNKS", "1000"))
+from src.limits import apply_limit, max_chunks
+
+MAX_CHUNKS = max_chunks()  # None = full corpus
 BATCH_SIZE = int(os.getenv("EMBEDDING_BATCH_SIZE", "32"))
 
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
@@ -22,7 +24,7 @@ def main():
     with open(INPUT_FILE, encoding="utf-8") as f:
         chunks = json.load(f)
 
-    chunks = chunks[:MAX_CHUNKS]
+    chunks = list(apply_limit(chunks, MAX_CHUNKS))
     texts = [c["text"] for c in chunks]
 
     print(f"Embedding {len(texts)} texts in batches of {BATCH_SIZE}...")

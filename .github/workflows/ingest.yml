@@ -13,8 +13,8 @@ on:
         options: [prod, loadtest]
         default: prod
       max_chunks:
-        description: Maximum chunks to ingest
-        default: "10000"
+        description: Maximum chunks to ingest (0 = full corpus)
+        default: "0"
 
 permissions:
   id-token: write

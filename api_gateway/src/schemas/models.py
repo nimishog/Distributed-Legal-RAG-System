@@ -37,6 +37,20 @@ class AskResponse(BaseModel):
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 
+class SearchRequest(BaseModel):
+    """Retrieval only: embed the question and return ranked chunks, no LLM."""
+    question: str = Field(..., min_length=1, max_length=2000)
+    top_k: int = Field(default=10, ge=1, le=50)
+
+
+class SearchResponse(BaseModel):
+    results: List[SearchResult]
+    partial: bool = False
+    embed_latency_ms: float
+    search_latency_ms: float
+    total_latency_ms: float
+
+
 class HealthResponse(BaseModel):
     status: str
     healthy: bool

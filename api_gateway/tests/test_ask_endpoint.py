@@ -271,3 +271,34 @@ class TestLLMErrorHandling:
 
         assert response.status_code == 503
         assert "LLM service unavailable" in response.json()["detail"]
+
+class TestSearchEndpoint:
+    @pytest.mark.asyncio
+    async def test_search_returns_ranked_results_without_llm(self, async_client, mock_router_client, mock_llm_client):
+        response = await async_client.post("/api/search", json={"question": "theft elements", "top_k": 5})
+        assert response.status_code == 200
+        data = response.json()
+        assert [r["id"] for r in data["results"]] == ["test-id-1", "test-id-2"]
+        assert data["results"][0]["metadata"]["source"] == "legalbench"
+        assert data["partial"] is False
+        assert data["embed_latency_ms"] >= 0 and data["search_latency_ms"] >= 0
+        mock_router_client.search.assert_awaited_once()
+        assert mock_router_client.search.await_args.kwargs["top_k"] == 5
+        mock_llm_client.generate_answer.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_search_validates_input(self, async_client):
+        assert (await async_client.post("/api/search", json={"question": "", "top_k": 5})).status_code == 422
+        assert (await async_client.post("/api/search", json={"question": "q", "top_k": 51})).status_code == 422
+        assert (await async_client.post("/api/search", json={"question": "   "})).status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_search_error_mapping(self, async_client, mock_router_client):
+        from src.services.db_client import RouterError
+
+        mock_router_client.search.side_effect = RouterError("UPSTREAM_FAILED", "x")
+        assert (await async_client.post("/api/search", json={"question": "q"})).status_code == 502
+        mock_router_client.search.side_effect = TimeoutError("slow")
+        assert (await async_client.post("/api/search", json={"question": "q"})).status_code == 504
+        mock_router_client.search.side_effect = ConnectionError("down")
+        assert (await async_client.post("/api/search", json={"question": "q"})).status_code == 503

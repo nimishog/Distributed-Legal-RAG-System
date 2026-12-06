@@ -4,7 +4,7 @@
 # ==========================================
 
 .PHONY: help build up down logs test test-cpp test-py test-frontend ingest health prometheus grafana deploy-local clean prune \
-        shards build-serverless serverless-up serverless-health sam-validate deploy-loadtest load-test-10k
+        shards build-serverless serverless-up serverless-health sam-validate deploy-loadtest load-test-10k eval
 
 # Default target
 help:
@@ -39,6 +39,9 @@ help:
 	@echo "  make serverless-up     - Run the Lambda images locally (parity check, gateway on :8001)"
 	@echo "  make sam-validate      - Validate infra/template.yaml (needs AWS SAM CLI)"
 	@echo "  make deploy-loadtest   - Deploy the isolated mock-LLM loadtest stack (needs AWS creds)"
+	@echo ""
+	@echo "Benchmarks:"
+	@echo "  make eval              - Retrieval quality (recall@k, MRR) on legal-rag-bench; URL=<gateway> (default local)"
 	@echo ""
 	@echo "Load Testing (run from a dedicated load generator, not the host running the stack):"
 	@echo "  make load-test      - k6 smoke test against the local stack"
@@ -108,6 +111,7 @@ test-py:
 	@echo "Running Python tests..."
 	@cd data_ingestion && python3 -m pytest tests/ -v
 	@cd api_gateway && python3 -m pytest tests/ -v
+	@python3 -m pytest eval/tests -v
 
 test-frontend:
 	@echo "Running Frontend tests..."
@@ -146,6 +150,15 @@ load-test-10k:
 	k6 run -e SCENARIO=users_10k -e UNIQUE=true -e BASE_URL=$(URL) $(K6_SCRIPT)
 
 # ==========================================
+# Benchmarks
+# ==========================================
+
+# Retrieval quality on the 100 legal-rag-bench questions (needs the full
+# corpus ingested). Results are saved under eval/results/.
+eval:
+	python3 eval/retrieval_eval.py --base-url $(or $(URL),http://localhost:8000) --label "$(or $(LABEL),$(or $(URL),local))"
+
+# ==========================================
 # Serverless
 # ==========================================
 
@@ -178,8 +191,8 @@ sam-validate:
 	sam validate --lint -t infra/template.yaml
 
 deploy-loadtest:
-	@echo "Deploys via GitHub Actions: gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f gateway_reserved_concurrency=500"
-	gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f gateway_reserved_concurrency=500
+	@echo "Deploys via GitHub Actions: mock LLM, cache off, gateway concurrency cap 500"
+	gh workflow run deploy.yml -f stage=loadtest -f llm_mode=mock -f answer_cache=off -f gateway_reserved_concurrency=500
 
 # ==========================================
 # Production Simulation (Local)
