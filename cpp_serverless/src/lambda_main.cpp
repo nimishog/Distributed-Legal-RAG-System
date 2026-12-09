@@ -20,6 +20,7 @@
 
 #include <aws/lambda-runtime/runtime.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -99,6 +100,9 @@ int run_router() {
         std::cerr << "[ERROR] SHARD_FUNCTIONS is empty" << std::endl;
     }
     const long timeout_ms = env_long("SHARD_TIMEOUT_MS", 2000);
+    // Must match the --replication the snapshots were built with
+    // (shard_builder default: 2); it decides when a search is `partial`.
+    const size_t replication = static_cast<size_t>(std::max(1L, env_long("REPLICATION_FACTOR", 2)));
     // No retries: a slow or failed shard is reported as `partial` by the
     // merge step instead of multiplying tail latency. Handles are pooled, so
     // connections to the Lambda endpoint stay warm across requests.
@@ -115,7 +119,7 @@ int run_router() {
     };
 
     aws::lambda_runtime::run_handler([&](const invocation_request& req) {
-        return invocation_response::success(route_request(req.payload, shard_functions, invoke),
+        return invocation_response::success(route_request(req.payload, shard_functions, invoke, replication),
                                             "application/json");
     });
     return 0;

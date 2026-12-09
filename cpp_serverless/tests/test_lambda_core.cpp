@@ -71,8 +71,17 @@ TEST(RouteRequestTest, OneShardDownStillReturnsFullCoverage) {
     cluster.down.insert("s1");
     const auto out = json::parse(route_request(search({1, 1, 1, 0}, 10), SHARDS, cluster.invoker()));
     ASSERT_EQ(out["status"], "ok");
-    EXPECT_EQ(out["partial"], true);
+    EXPECT_EQ(out["partial"], false);      // RF=2: one failure loses no chunk
     EXPECT_EQ(out["results"].size(), 3u);  // replication covers the missing shard
+}
+
+TEST(RouteRequestTest, TwoShardsDownIsPartial) {
+    FakeCluster cluster;
+    cluster.down = {"s0", "s1"};
+    const auto out = json::parse(route_request(search({1, 1, 1, 0}, 10), SHARDS, cluster.invoker()));
+    ASSERT_EQ(out["status"], "ok");
+    EXPECT_EQ(out["partial"], true);
+    EXPECT_EQ(out["results"].size(), 2u);  // A lived only on s0 and s1
 }
 
 TEST(RouteRequestTest, AllShardsDownIsUpstreamFailed) {

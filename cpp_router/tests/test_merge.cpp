@@ -40,6 +40,22 @@ TEST(MergeTest, PartialWhenAShardFails) {
     EXPECT_EQ(out["results"].size(), 1u);
 }
 
+TEST(MergeTest, OneFailureWithReplicationTwoIsComplete) {
+    const auto out = json::parse(merge_search_results({shard({{"a", 0.5}}), "", shard({{"b", 0.4}})}, 5, 3, 2));
+    EXPECT_EQ(out["partial"], false);
+}
+
+TEST(MergeTest, TwoFailuresWithReplicationTwoIsPartial) {
+    const auto out = json::parse(merge_search_results({shard({{"a", 0.5}}), "", "not json"}, 5, 3, 2));
+    EXPECT_EQ(out["partial"], true);
+}
+
+TEST(MergeTest, UnqueriedShardsCountAsFailed) {
+    // 3 shards on the ring but only 1 healthy and queried: 2 failures >= RF 2.
+    const auto out = json::parse(merge_search_results({shard({{"a", 0.5}})}, 5, 3, 2));
+    EXPECT_EQ(out["partial"], true);
+}
+
 TEST(MergeTest, ErrorWhenAllShardsFail) {
     const auto out = json::parse(merge_search_results({"", "not json", R"({"status":"error"})"}, 5, 3));
     EXPECT_EQ(out["status"], "error");

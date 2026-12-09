@@ -801,7 +801,10 @@ bool Router::handle_search(const json& req, const std::string& raw_request, std:
         if (!ok) raw_responses[i].clear();
     }
 
-    response = merge_search_results(raw_responses, top_k, nodes.size());
+    // Unhealthy nodes were not queried but still hold part of the corpus, so
+    // they count as failed: expected = every node on the ring.
+    response = merge_search_results(raw_responses, top_k, hash_ring_.get_all_nodes().size(),
+                                    REPLICATION_FACTOR);
     return true;
 }
 

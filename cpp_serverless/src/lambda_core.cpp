@@ -53,7 +53,8 @@ std::vector<std::string> split_csv(const std::string& csv) {
 
 std::string route_request(const std::string& raw_request,
                           const std::vector<std::string>& shard_functions,
-                          const InvokeFn& invoke) {
+                          const InvokeFn& invoke,
+                          size_t replication) {
     json req;
     try {
         req = json::parse(raw_request);
@@ -74,7 +75,7 @@ std::string route_request(const std::string& raw_request,
             return error_json("INVALID_ARG", "embedding is required");
         }
         const auto responses = fan_out(shard_functions, raw_request, invoke);
-        return merge_search_results(responses, top_k.get<size_t>(), shard_functions.size());
+        return merge_search_results(responses, top_k.get<size_t>(), shard_functions.size(), replication);
     }
 
     if (op == "health") {

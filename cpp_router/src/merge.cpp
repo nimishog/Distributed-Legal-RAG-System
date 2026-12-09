@@ -7,7 +7,8 @@ using json = nlohmann::json;
 
 std::string merge_search_results(const std::vector<std::string>& raw_responses,
                                  size_t top_k,
-                                 size_t expected_shards) {
+                                 size_t expected_shards,
+                                 size_t replication) {
     size_t app_successes = 0;
     std::map<std::string, json> merged;
 
@@ -52,7 +53,8 @@ std::string merge_search_results(const std::vector<std::string>& raw_responses,
     json resp;
     resp["status"] = "ok";
     resp["results"] = items;
-    resp["partial"] = app_successes < expected_shards;
+    const size_t failed = expected_shards > app_successes ? expected_shards - app_successes : 0;
+    resp["partial"] = failed >= std::max<size_t>(replication, 1);
     resp["search_results_count"] = items.size();
     return resp.dump();
 }

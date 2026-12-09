@@ -19,13 +19,15 @@ using InvokeFn = std::function<std::optional<std::string>(const std::string& fun
 
 // Router role. Accepts the same protocol as the TCP router:
 //   search -> scatter to every shard in parallel, merge (dedupe by id,
-//             top-k, `partial` when a shard fails)
+//             top-k, `partial` when `replication` or more shards fail, i.e.
+//             when some chunk may have lost every replica)
 //   health -> probe every shard
 //   insert / batch_insert / delete -> INVALID_ARG: in serverless mode the
 //             corpus is immutable; publish a new snapshot version instead.
 std::string route_request(const std::string& raw_request,
                           const std::vector<std::string>& shard_functions,
-                          const InvokeFn& invoke);
+                          const InvokeFn& invoke,
+                          size_t replication = 2);
 
 // Shard role: serves one in-memory snapshot. If the snapshot failed to load,
 // every request (including health) reports the load error so the router

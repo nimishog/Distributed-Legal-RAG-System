@@ -32,7 +32,7 @@ React SPA (Vercel) ──HTTPS──▶ Lambda Function URL (CORS, reserved-conc
                        ├─ parallel Invoke ─▶ shard-0 Lambda (C++)  ┐ snapshots of
                        ├─ parallel Invoke ─▶ shard-1 Lambda (C++)  ├ s3://…/corpus/<version>/
                        └─ parallel Invoke ─▶ shard-2 Lambda (C++)  ┘ (RF = 2)
-                       merge: dedupe by id, top-k, `partial` if a shard failed
+                       merge: dedupe by id, top-k, `partial` if ≥ RF shards failed
     OpenAI gpt-4o-mini (or LLM_MODE=mock)
 ```
 
@@ -132,7 +132,9 @@ ERROR:        {"status":"error","code":"INVALID_ARG|UPSTREAM_FAILED|INTERNAL","m
 
 How the router handles each operation:
 - **search:** queries every healthy shard, dedupes by id (keeping the highest
-  score) and returns the top-k. `partial` is true if any shard failed.
+  score) and returns the top-k. `partial` is true only when passages may be
+  missing: at least as many shards failed (or are unhealthy) as the
+  replication factor. With RF = 2, one shard down still gives full coverage.
 - **insert / batch_insert:** each chunk goes to the 2 shards its own id hashes
   to (primary + replica). A batch can therefore fan out to every shard.
 - **delete:** broadcast to every shard.
