@@ -1,0 +1,8 @@
+# The image runs `npm ci` itself; copying the host's node_modules (built for
+# glibc, not Alpine's musl) or a stale dist over it would only slow the build
+# or break it.
+node_modules
+dist
+coverage
+.env
+.env.*

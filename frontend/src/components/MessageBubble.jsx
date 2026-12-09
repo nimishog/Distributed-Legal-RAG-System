@@ -1,246 +1,195 @@
 import { useState } from 'react';
-import styled, { keyframes } from 'styled-components';
+import { LogoMark } from './Brand';
+import { AlertIcon, CheckIcon, ChevronDownIcon, CopyIcon } from './icons';
 
-const fadeIn = keyframes`
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-`;
+const CITATION_MARK = /(\[\d+\])/g;
 
-const MessageWrapper = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  animation: ${fadeIn} 0.3s ease-out;
-  max-width: 85%;
-  align-self: ${({ $isUser }) => ($isUser ? 'flex-end' : 'flex-start')};
-`;
-
-const Bubble = styled.div`
-  padding: 0.875rem 1.125rem;
-  border-radius: 16px;
-  font-size: 0.9375rem;
-  line-height: 1.6;
-  background: ${({ $isUser, $isError }) =>
-    $isError
-      ? '#7f1d1d'
-      : $isUser
-      ? 'linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%)'
-      : '#1f2937'};
-  color: ${({ $isUser, $isError }) =>
-    $isError ? '#fecaca' : $isUser ? 'white' : '#e5e7eb'};
-  border: ${({ $isError }) => ($isError ? '1px solid #ef4444' : 'none')};
-  box-shadow: ${({ $isUser }) =>
-    $isUser ? '0 4px 16px rgba(14, 165, 233, 0.3)' : '0 2px 8px rgba(0, 0, 0, 0.2)'};
-  border-bottom-right-radius: ${({ $isUser }) => ($isUser ? '4px' : '0')};
-  border-bottom-left-radius: ${({ $isUser }) => ($isUser ? '0' : '4px')};
-  white-space: pre-wrap;
-  word-wrap: break-word;
-`;
-
-const CitationButton = styled.button`
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.125rem 0.5rem;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 999px;
-  color: ${({ $isUser }) => ($isUser ? 'rgba(255,255,255,0.9)' : '#93c5fd')};
-  font-size: 0.75rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.15s;
-  margin: 0 0.125rem;
-  font-family: 'JetBrains Mono', monospace;
-
-  &:hover {
-    background: rgba(255, 255, 255, 0.2);
-    border-color: rgba(255, 255, 255, 0.4);
-    color: white;
-  }
-`;
-
-const CitationsPanel = styled.div`
-  margin-top: 0.75rem;
-  padding: 0.75rem;
-  background: #111827;
-  border: 1px solid #1f2937;
-  border-radius: 10px;
-  font-size: 0.8125rem;
-`;
-
-const CitationItem = styled.div`
-  padding: 0.5rem 0;
-  border-bottom: 1px solid #1f2937;
-
-  &:last-child {
-    border-bottom: none;
-    padding-bottom: 0;
-  }
-`;
-
-const CitationHeader = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.375rem;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.75rem;
-  color: #9ca3af;
-`;
-
-const CitationIndex = styled.span`
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  background: #0ea5e9;
-  color: white;
-  border-radius: 4px;
-  font-weight: 600;
-`;
-
-const CitationMeta = styled.div`
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-`;
-
-const CitationMetaItem = styled.span`
-  background: #1f2937;
-  padding: 0.125rem 0.5rem;
-  border-radius: 4px;
-  color: #9ca3af;
-  font-size: 0.6875rem;
-`;
-
-const CitationText = styled.div`
-  margin-top: 0.5rem;
-  padding: 0.5rem;
-  background: #0f172a;
-  border-radius: 6px;
-  color: #cbd5e1;
-  line-height: 1.5;
-  font-size: 0.8125rem;
-  max-height: 150px;
-  overflow-y: auto;
-`;
-
-const ExpandButton = styled.button`
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  padding: 0.5rem;
-  margin-top: 0.5rem;
-  background: transparent;
-  border: 1px solid #374151;
-  border-radius: 8px;
-  color: #9ca3af;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s;
-
-  &:hover {
-    border-color: #0ea5e9;
-    color: #0ea5e9;
-  }
-`;
-
-function formatMetadata(metadata) {
-  if (!metadata || typeof metadata !== 'object') return [];
-  return Object.entries(metadata)
-    .filter(([, v]) => v != null && v !== '')
-    .map(([k, v]) => `${k}: ${v}`);
+function citationTitle(citation) {
+  const m = citation.metadata || {};
+  return m.title || m.source || `Passage ${citation.index}`;
 }
 
-function MessageBubble({ message, index }) {
+// Turns "[2]" markers in the answer into buttons that open that source.
+function AnswerText({ text, citations, onCite }) {
+  const known = new Set(citations.map((c) => c.index));
+  return text.split(CITATION_MARK).map((part, i) => {
+    const match = /^\[(\d+)\]$/.exec(part);
+    const n = match ? Number(match[1]) : null;
+    if (n !== null && known.has(n)) {
+      return (
+        <button
+          key={i}
+          type="button"
+          onClick={() => onCite(n)}
+          className="focus-ring mx-0.5 inline-block rounded bg-amber-500/15 px-1.5 py-[3px] align-[0.1em] font-mono text-[10.5px] font-medium leading-none text-amber-800 transition hover:bg-amber-500/30 dark:text-amber-300"
+          aria-label={`Show source ${n}`}
+        >
+          {n}
+        </button>
+      );
+    }
+    return <span key={i}>{part}</span>;
+  });
+}
+
+function MetaChips({ message }) {
+  const chips = [];
+  if (message.cached) chips.push('cached');
+  else {
+    if (message.searchLatencyMs != null) chips.push(`search ${message.searchLatencyMs.toFixed(0)} ms`);
+    if (message.llmLatencyMs != null) chips.push(`llm ${message.llmLatencyMs.toFixed(0)} ms`);
+  }
+  if (message.totalLatencyMs != null) chips.push(`total ${message.totalLatencyMs.toFixed(0)} ms`);
+  if (message.model) chips.push(message.model);
+  if (!chips.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5" data-testid="message-meta">
+      {chips.map((c) => (
+        <span
+          key={c}
+          className="rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-500 dark:bg-zinc-800/80 dark:text-zinc-400"
+        >
+          {c}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function CopyButton({ text }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard unavailable (insecure context): nothing to do.
+    }
+  };
+  return (
+    <button type="button" onClick={copy} className="icon-btn h-7 w-7" aria-label={copied ? 'Copied' : 'Copy answer'}>
+      {copied ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
+    </button>
+  );
+}
+
+function Sources({ citations, expanded, setExpanded }) {
+  const allOpen = expanded === 'all';
+  return (
+    <div className="mt-4 overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800">
+      <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+          Sources ({citations.length})
+        </span>
+        <button
+          type="button"
+          onClick={() => setExpanded(allOpen ? null : 'all')}
+          className="focus-ring rounded text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
+        >
+          {allOpen ? 'Collapse sources' : 'Expand all sources'}
+        </button>
+      </div>
+      <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+        {citations.map((citation, idx) => {
+          const open = allOpen || expanded === idx;
+          return (
+            <li key={citation.source_id || idx} id={`source-${citation.source_id || idx}`} className="px-4 py-3">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-500 font-mono text-[11px] font-semibold text-zinc-950">
+                  {citation.index}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="truncate text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                      {citationTitle(citation)}
+                    </span>
+                    {citation.score ? (
+                      <span className="shrink-0 font-mono text-[11px] text-zinc-400" title="Similarity score">
+                        {(citation.score * 100).toFixed(1)}%
+                      </span>
+                    ) : null}
+                  </div>
+                  {citation.text && !open && (
+                    <button
+                      type="button"
+                      onClick={() => setExpanded(idx)}
+                      className="focus-ring mt-1 inline-flex items-center gap-1 rounded text-xs text-amber-700 hover:underline dark:text-amber-400"
+                    >
+                      Show excerpt
+                      <ChevronDownIcon className="h-3 w-3" />
+                    </button>
+                  )}
+                  {citation.text && open && (
+                    <div className="scrollbar-thin mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-zinc-50 p-3 text-[13px] leading-relaxed text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
+                      {citation.text}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function MessageBubble({ message }) {
   // null = collapsed, 'all' = every excerpt, a number = that single excerpt.
-  const [expandedCitation, setExpandedCitation] = useState(null);
-  const isUser = message.role === 'user';
-  const isError = message.isError;
+  const [expanded, setExpanded] = useState(null);
   const citations = message.citations || [];
 
-  if (isUser) {
+  if (message.role === 'user') {
     return (
-      <MessageWrapper $isUser>
-        <Bubble $isUser $isError={false}>{message.content}</Bubble>
-      </MessageWrapper>
+      <div className="flex justify-end animate-fade-in-up">
+        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl rounded-br-lg bg-zinc-100 px-4 py-2.5 text-[0.95rem] leading-relaxed text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100">
+          {message.content}
+        </div>
+      </div>
     );
   }
 
-  if (isError) {
+  if (message.isError) {
     return (
-      <MessageWrapper $isUser={false}>
-        <Bubble $isUser={false} $isError>
+      <div className="flex gap-3 animate-fade-in-up">
+        <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-red-500/10 text-red-500">
+          <AlertIcon className="h-4 w-4" />
+        </span>
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/5 px-4 py-2.5 text-sm text-red-700 dark:text-red-300">
           {message.content}
-        </Bubble>
-      </MessageWrapper>
+        </div>
+      </div>
     );
   }
+
+  const openCitation = (n) => {
+    const idx = citations.findIndex((c) => c.index === n);
+    if (idx >= 0 && expanded !== 'all') setExpanded(idx);
+  };
 
   return (
-    <MessageWrapper $isUser={false}>
-      <Bubble $isUser={false} $isError={false}>
-        {message.content}
-      </Bubble>
-
-      {citations.length > 0 && (
-        <CitationsPanel>
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-medium text-gray-400 uppercase tracking-wider">
-              Sources ({citations.length})
-            </span>
-            <ExpandButton
-              onClick={() => setExpandedCitation(expandedCitation === 'all' ? null : 'all')}
-            >
-              {expandedCitation === 'all' ? 'Collapse sources' : 'Expand all sources'}
-            </ExpandButton>
+    <div className="group flex gap-3 animate-fade-in-up">
+      <LogoMark className="mt-0.5 h-7 w-7 rounded-lg" />
+      <div className="min-w-0 flex-1">
+        {message.partial && (
+          <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+            <AlertIcon className="mt-px h-3.5 w-3.5 shrink-0" />
+            Some search shards were unavailable, so relevant passages may be missing from this answer.
           </div>
+        )}
+        <div className="whitespace-pre-wrap break-words text-[0.95rem] leading-7 text-zinc-800 dark:text-zinc-200">
+          <AnswerText text={message.content || ''} citations={citations} onCite={openCitation} />
+        </div>
 
-          {citations.map((citation, idx) => (
-            <CitationItem key={citation.source_id || idx}>
-              <CitationHeader>
-                <CitationIndex>{citation.index}</CitationIndex>
-                <span className="font-medium text-white">
-                  {citation.metadata?.source || 'Unknown source'}
-                </span>
-                {citation.metadata?.section && (
-                  <span className="text-gray-500">§ {citation.metadata.section}</span>
-                )}
-                {citation.metadata?.page && (
-                  <span className="text-gray-500">p. {citation.metadata.page}</span>
-                )}
-                <span className="text-primary-400 ml-auto">
-                  {citation.score ? (citation.score * 100).toFixed(1) + '%' : ''}
-                </span>
-              </CitationHeader>
+        {citations.length > 0 && <Sources citations={citations} expanded={expanded} setExpanded={setExpanded} />}
 
-              <CitationMeta>
-                {formatMetadata(citation.metadata).map((item, i) => (
-                  <CitationMetaItem key={i}>{item}</CitationMetaItem>
-                ))}
-              </CitationMeta>
-
-              {(expandedCitation === idx || expandedCitation === 'all') && citation.text && (
-                <CitationText>{citation.text}</CitationText>
-              )}
-
-              {expandedCitation !== 'all' && expandedCitation !== idx && citation.text && (
-                <button
-                  onClick={() => setExpandedCitation(idx)}
-                  className="text-xs text-primary-400 hover:underline mt-2 inline-block"
-                >
-                  Show excerpt
-                </button>
-              )}
-            </CitationItem>
-          ))}
-        </CitationsPanel>
-      )}
-    </MessageWrapper>
+        <div className="mt-3 flex items-center gap-2">
+          <CopyButton text={message.content || ''} />
+          <MetaChips message={message} />
+        </div>
+      </div>
+    </div>
   );
 }
 
