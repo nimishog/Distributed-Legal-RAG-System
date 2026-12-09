@@ -6,7 +6,6 @@ import psutil
 from fastapi import FastAPI, Depends, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
 from .config import get_settings
 from .dependencies import get_answer_cache, get_llm_client, get_router_client
@@ -14,6 +13,7 @@ from .routers.ask import router as ask_router
 from .schemas.models import HealthResponse, SystemHealthResponse
 from .services.llm_client import LLMClient
 from .utils.auth import APIKeyAuthMiddleware
+from .utils.metrics import CONTENT_TYPE_LATEST, render_metrics
 from .utils.tracing import init_tracing
 
 settings = get_settings()
@@ -171,7 +171,8 @@ async def system_health():
 
 @app.get("/metrics")
 async def metrics():
-    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+    # Aggregates every uvicorn worker when PROMETHEUS_MULTIPROC_DIR is set.
+    return Response(content=render_metrics(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/")

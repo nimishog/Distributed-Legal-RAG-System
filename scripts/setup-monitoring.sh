@@ -14,6 +14,8 @@ docker-compose -f "$COMPOSE_FILE" up -d \
   prometheus \
   grafana \
   postgres_exporter \
+  postgres_exporter_1 \
+  postgres_exporter_2 \
   node_exporter \
   cadvisor
 

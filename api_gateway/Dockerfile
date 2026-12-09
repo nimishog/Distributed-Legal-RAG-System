@@ -38,4 +38,7 @@ EXPOSE 8000
 # One worker by default (Lambda runs one request per instance). The local
 # stack raises UVICORN_WORKERS; keep workers x ROUTER_POOL_SIZE below the
 # router's worker threads.
-CMD ["sh", "-c", "exec uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1} --no-access-log"]
+# With several workers, PROMETHEUS_MULTIPROC_DIR (set by docker-compose) makes
+# /metrics aggregate all of them; it is emptied first so values from a
+# previous run are not added in.
+CMD ["sh", "-c", "if [ -n \"$PROMETHEUS_MULTIPROC_DIR\" ]; then mkdir -p \"$PROMETHEUS_MULTIPROC_DIR\" && find \"$PROMETHEUS_MULTIPROC_DIR\" -mindepth 1 -delete; fi; exec uvicorn src.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1} --no-access-log"]

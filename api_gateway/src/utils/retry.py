@@ -28,7 +28,10 @@ RETRY_DELAY = Histogram(
 CIRCUIT_BREAKER_STATE = Gauge(
     'circuit_breaker_state',
     'Circuit breaker state (0=closed, 1=open, 2=half-open)',
-    ['component', 'operation']
+    ['component', 'operation'],
+    # Each uvicorn worker has its own breaker; in multiprocess mode report
+    # the worst state across workers. Ignored when multiprocess mode is off.
+    multiprocess_mode='max',
 )
 
 CIRCUIT_BREAKER_FAILURES = Counter(

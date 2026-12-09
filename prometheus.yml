@@ -23,6 +23,11 @@ scrape_configs:
   - job_name: postgres
     static_configs:
       - targets: ["postgres_exporter:9187"]
+        labels: {shard: shard-0}
+      - targets: ["postgres_exporter_1:9187"]
+        labels: {shard: shard-1}
+      - targets: ["postgres_exporter_2:9187"]
+        labels: {shard: shard-2}
 
   - job_name: node
     static_configs:

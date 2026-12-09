@@ -81,6 +81,10 @@ services:
     cpuset: "${STACK_CPUS:-0-11}"
   postgres_exporter:
     cpuset: "${STACK_CPUS:-0-11}"
+  postgres_exporter_1:
+    cpuset: "${STACK_CPUS:-0-11}"
+  postgres_exporter_2:
+    cpuset: "${STACK_CPUS:-0-11}"
 
   # Heavy or irrelevant during a benchmark: only start with --profile full.
   cadvisor:

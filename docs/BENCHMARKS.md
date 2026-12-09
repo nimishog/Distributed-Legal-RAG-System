@@ -49,10 +49,15 @@ What `bench-up` changes compared with `make up`:
 - every container is pinned to `STACK_CPUS`;
 - pool and thread sizes are tuned for 12 threads;
 - the answer cache is off and the LLM is mocked;
-- cAdvisor and the frontend are not started.
+- cAdvisor and the frontend are not started, so the Container Memory panel
+  stays empty.
 
 Prometheus and Grafana (http://localhost:3000) stay up, so you can take
-screenshots during a run.
+screenshots during a run. The capacity numbers below come from k6, not from
+Grafana. Before the multiprocess-metrics fix, the gateway request-rate and
+latency panels showed a single random worker, so screenshots of those panels
+from the 2026-12-09 runs are not reliable. The CPU, RAM and Postgres panels
+were, although Postgres then showed shard 0 only.
 
 What `bench-local` does:
 - runs the `users_10k` k6 scenario once per step (default

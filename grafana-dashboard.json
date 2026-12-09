@@ -83,7 +83,7 @@
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 0},
       "id": 12,
       "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}, "textMode": "auto"},
-      "targets": [{"expr": "up", "legendFormat": "{{job}}", "refId": "A"}],
+      "targets": [{"expr": "min by (job) (up)", "legendFormat": "{{job}}", "refId": "A"}],
       "title": "Service Health",
       "type": "stat"
     },
@@ -166,8 +166,11 @@
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
       "id": 14,
       "options": {"legend": {"calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom"}, "tooltip": {"mode": "single"}},
-      "targets": [{"expr": "sum(rate(pg_stat_database_xact_commit[1m]))", "legendFormat": "Postgres commits/s", "refId": "A"}],
-      "title": "Postgres Transaction Rate",
+      "targets": [
+        {"expr": "sum by (shard) (rate(pg_stat_database_xact_commit{datname=\"legal_rag\"}[1m]))", "legendFormat": "{{shard}}", "refId": "A"},
+        {"expr": "sum(rate(pg_stat_database_xact_commit{datname=\"legal_rag\"}[1m]))", "legendFormat": "all shards", "refId": "B"}
+      ],
+      "title": "Postgres Transaction Rate (commits/s, per shard)",
       "type": "timeseries"
     },
     {
@@ -204,8 +207,27 @@
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
       "id": 15,
       "options": {"legend": {"calcs": ["lastNotNull"], "displayMode": "table", "placement": "bottom"}, "tooltip": {"mode": "single"}},
-      "targets": [{"expr": "pg_stat_database_numbackends", "legendFormat": "Connections", "refId": "A"}],
-      "title": "Postgres Connections",
+      "targets": [{"expr": "sum by (shard) (pg_stat_database_numbackends{datname=\"legal_rag\"})", "legendFormat": "{{shard}}", "refId": "A"}],
+      "title": "Postgres Connections (per shard)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": "Prometheus",
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "palette-classic"},
+          "custom": {"axisLabel": "", "axisPlacement": "auto", "barAlignment": 0, "drawStyle": "line", "fillOpacity": 10, "gradientMode": "none", "hideFrom": {"tooltip": false, "viz": false, "legend": false}, "lineInterpolation": "linear", "lineWidth": 1, "pointSize": 5, "scaleDistribution": {"type": "linear"}, "showPoints": "never", "spanNulls": true},
+          "mappings": [],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}]},
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 32},
+      "id": 16,
+      "options": {"legend": {"calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"expr": "sum by (result) (rate(api_gateway_answer_cache_total[1m]))", "legendFormat": "{{result}}", "refId": "A"}],
+      "title": "Answer Cache (lookups/s)",
       "type": "timeseries"
     }
   ],
@@ -219,5 +241,5 @@
   "timezone": "",
   "title": "Distributed Legal RAG - System Overview",
   "uid": "legal-rag-overview",
-  "version": 1
+  "version": 2
 }

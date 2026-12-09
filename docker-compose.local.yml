@@ -214,6 +214,9 @@ services:
       - SEARCH_BACKEND=tcp
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - UVICORN_WORKERS=6
+      # Aggregate /metrics across all uvicorn workers (prometheus_client
+      # multiprocess mode); the directory is a tmpfs, emptied at start.
+      - PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus-multiproc
       - ROUTER_POOL_SIZE=32
       - RATE_LIMIT_CONCURRENT=64
       - QUEUE_TIMEOUT_SECONDS=5
@@ -223,6 +226,8 @@ services:
       - 'CORS_ORIGINS=["http://localhost:5173","http://localhost:8080"]'
       - CORS_ALLOW_CREDENTIALS=false
       - API_KEY=${API_KEY}
+    tmpfs:
+      - /tmp/prometheus-multiproc
     ports:
       - "8000:8000"
     depends_on:
@@ -320,6 +325,7 @@ services:
       - prometheus
     restart: unless-stopped
 
+  # One exporter per shard; Prometheus labels them shard-0/1/2.
   postgres_exporter:
     image: prometheuscommunity/postgres-exporter:v0.15.0
     container_name: legal-rag-postgres-exporter
@@ -329,6 +335,24 @@ services:
       - "9187:9187"
     depends_on:
       - postgres_0
+    restart: unless-stopped
+
+  postgres_exporter_1:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: legal-rag-postgres-exporter-1
+    environment:
+      DATA_SOURCE_NAME: "postgresql://rag_user:localdev@postgres_1:5432/legal_rag?sslmode=disable"
+    depends_on:
+      - postgres_1
+    restart: unless-stopped
+
+  postgres_exporter_2:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: legal-rag-postgres-exporter-2
+    environment:
+      DATA_SOURCE_NAME: "postgresql://rag_user:localdev@postgres_2:5432/legal_rag?sslmode=disable"
+    depends_on:
+      - postgres_2
     restart: unless-stopped
 
   node_exporter:
@@ -348,7 +372,9 @@ services:
     restart: unless-stopped
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    # v0.55+ understands Docker's containerd image store (Docker 29 default);
+    # v0.49 could not name containers there, so the memory panel was empty.
+    image: ghcr.io/google/cadvisor:v0.61.1
     container_name: legal-rag-cadvisor
     privileged: true
     volumes:

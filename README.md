@@ -213,9 +213,13 @@ Covered in [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md):
 Prometheus (http://localhost:9090) and Grafana (http://localhost:3000)
 dashboards cover:
 - host RAM, swap and CPU;
-- gateway request rate, latency and answer-cache hits;
+- gateway request rate, latency and answer-cache hits and misses, summed
+  across all uvicorn workers;
 - LLM tokens;
-- Postgres stats and container memory.
+- Postgres commits and connections for each of the three shards;
+- container memory.
+
+See [GRAFANA_DASHBOARD.md](GRAFANA_DASHBOARD.md) for the queries.
 
 In AWS, use the built-in Lambda metrics in CloudWatch: invocations, duration,
 throttles and `ConcurrentExecutions`.
