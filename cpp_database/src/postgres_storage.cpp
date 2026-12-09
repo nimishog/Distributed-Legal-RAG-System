@@ -7,11 +7,14 @@
 #include <chrono>
 #include <thread>
 #include <unordered_set>
+#include <algorithm>
 
 using json = nlohmann::json;
 
-PostgresStorage::PostgresStorage(const std::string& conn_string, size_t pool_size)
-    : conn_string_(conn_string), pool_size_(pool_size) {
+PostgresStorage::PostgresStorage(const std::string& conn_string, size_t pool_size, size_t hnsw_ef_search)
+    : conn_string_(conn_string),
+      pool_size_(pool_size),
+      hnsw_ef_search_(std::clamp<size_t>(hnsw_ef_search, 1, kMaxHnswEfSearch)) {
     pool_.reserve(pool_size_);
     for (size_t i = 0; i < pool_size_; ++i) {
         pool_.push_back({std::make_unique<pqxx::connection>(conn_string_), false});
@@ -103,6 +106,13 @@ void PostgresStorage::configure_connection(pqxx::connection& conn) {
         txn.commit();
     } catch (...) {
         // Ignore; statement_timeout may not be supported in all contexts.
+    }
+    try {
+        pqxx::work txn(conn);
+        txn.exec("SET hnsw.ef_search = " + std::to_string(hnsw_ef_search_));
+        txn.commit();
+    } catch (const std::exception& e) {
+        std::cerr << "[WARN] could not set hnsw.ef_search: " << e.what() << std::endl;
     }
 }
 
@@ -227,6 +237,13 @@ std::vector<SearchResult> PostgresStorage::search(const std::vector<float>& embe
     std::vector<SearchResult> results;
     try {
         pqxx::work txn(*conn);
+        if (top_k > hnsw_ef_search_) {
+            // pgvector < 0.8 stops an HNSW scan after ef_search rows; widen
+            // it for this query only so a large top_k is never truncated
+            // there. (pgvector 1.0 does not truncate; this is a guard.)
+            txn.exec("SET LOCAL hnsw.ef_search = " +
+                     std::to_string(std::min(top_k, kMaxHnswEfSearch)));
+        }
         auto res = txn.exec_prepared("search_chunks",
             vector_to_pg_array(embedding), static_cast<int>(top_k), filter.dump());
         for (const auto& row : res) {
@@ -285,10 +302,13 @@ HealthStatus PostgresStorage::health() {
     status.total_chunks = 0;
     auto start = std::chrono::steady_clock::now();
 
-    auto lease = acquire();
-    auto& conn = lease.conn;
+    std::lock_guard<std::mutex> lock(health_mutex_);
     try {
-        pqxx::work txn(*conn);
+        if (!health_conn_ || !health_conn_->is_open()) {
+            health_conn_ = std::make_unique<pqxx::connection>(conn_string_);
+            configure_connection(*health_conn_);
+        }
+        pqxx::work txn(*health_conn_);
         txn.exec_prepared("health_check");
         auto count_res = txn.exec_prepared("count_chunks");
         if (!count_res.empty()) {
@@ -318,12 +338,10 @@ HealthStatus PostgresStorage::health() {
         status.message = "OK";
     } catch (const std::exception& e) {
         status.message = e.what();
-        release(lease.slot, std::move(conn));
-        status.latency = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start);
-        return status;
+        // Reconnect on the next probe rather than reuse a possibly broken
+        // connection.
+        health_conn_.reset();
     }
-    release(lease.slot, std::move(conn));
 
     status.latency = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start);

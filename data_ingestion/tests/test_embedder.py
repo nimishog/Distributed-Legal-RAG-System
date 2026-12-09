@@ -59,3 +59,20 @@ def test_embedder_batches_cover_every_text(tmp_path, monkeypatch):
 
     out = json.loads((tmp_path / "embedded_chunks.json").read_text(encoding="utf-8"))
     assert [c["id"] for c in out] == [str(i) for i in range(7)]
+
+
+def test_embedder_embeds_embed_text_when_present(tmp_path, monkeypatch):
+    seen = []
+
+    class _Recording(_FakeEmbedder):
+        def embed(self, texts, batch_size=32):
+            seen.extend(texts)
+            return super().embed(texts, batch_size)
+
+    _write_chunks(tmp_path, monkeypatch, [
+        {"id": "a", "text": "stored text", "embed_text": "Title\nstored text"},
+        {"id": "b", "text": "older chunk without embed_text"},
+    ])
+    with patch.object(embedder, "Embedder", _Recording):
+        embedder.main()
+    assert seen == ["Title\nstored text", "older chunk without embed_text"]

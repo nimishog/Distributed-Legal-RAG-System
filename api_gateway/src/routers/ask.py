@@ -79,6 +79,25 @@ CACHE_RESULTS = Counter(
 )
 
 
+class EmbeddingError(Exception):
+    """The query could not be embedded (model or runtime failure)."""
+
+
+async def _embed(llm_client: LLMClient, question: str):
+    # Wrapped so an embedding failure is reported as one, not as an LLM or
+    # search failure (it would otherwise hit the generic RuntimeError handler).
+    try:
+        return await llm_client.embed_query_async(question)
+    except Exception as e:
+        raise EmbeddingError(str(e)) from e
+
+
+def _embedding_error(e: EmbeddingError) -> HTTPException:
+    DEPENDENCY_ERRORS.labels(dependency="embedding", operation="embed", error_type="embedding_error").inc()
+    logger.error(f"Embedding error: {e}")
+    return _error(503, "Embedding service unavailable", "embedding_error", retry_after=1)
+
+
 def _error(status: int, detail: str, error_type: str, retry_after: Optional[int] = None) -> HTTPException:
     REQUEST_RATE.labels(method="POST", endpoint="/ask", status=str(status)).inc()
     REQUEST_ERRORS.labels(method="POST", endpoint="/ask", error_type=error_type).inc()
@@ -140,7 +159,7 @@ async def ask_question(
         with start_span("embed_query") as span:
             add_span_attributes({"question.length": len(ask_request.question)})
             embed_start = time.perf_counter()
-            query_embedding = await llm_client.embed_query_async(ask_request.question)
+            query_embedding = await _embed(llm_client, ask_request.question)
             if span:
                 span.set_attribute("embed.latency_ms", (time.perf_counter() - embed_start) * 1000)
 
@@ -199,6 +218,9 @@ async def ask_question(
     except HTTPException:
         raise
 
+    except EmbeddingError as e:
+        raise _embedding_error(e)
+
     except CircuitBreakerOpenError as e:
         logger.error(f"Circuit breaker open for {e.component}.{e.operation}")
         dependency = "router" if e.component == "router" else "llm"
@@ -246,6 +268,8 @@ async def ask_question(
 
 def _search_backend_error(e: Exception) -> HTTPException:
     """Map a search-path failure to the same HTTP semantics as /ask."""
+    if isinstance(e, EmbeddingError):
+        return _embedding_error(e)
     if isinstance(e, CircuitBreakerOpenError):
         return _error(503, "Search service temporarily unavailable (circuit open)", "circuit_open", retry_after=5)
     if isinstance(e, RouterError):
@@ -284,7 +308,7 @@ async def search(
 
     try:
         embed_start = time.perf_counter()
-        embedding = await llm_client.embed_query_async(search_request.question)
+        embedding = await _embed(llm_client, search_request.question)
         embed_latency = (time.perf_counter() - embed_start) * 1000
 
         search_start = time.perf_counter()

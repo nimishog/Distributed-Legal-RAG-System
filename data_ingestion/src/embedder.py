@@ -25,7 +25,7 @@ def main():
         chunks = json.load(f)
 
     chunks = list(apply_limit(chunks, MAX_CHUNKS))
-    texts = [c["text"] for c in chunks]
+    texts = [c.get("embed_text") or c["text"] for c in chunks]
 
     print(f"Embedding {len(texts)} texts in batches of {BATCH_SIZE}...")
     parts = []

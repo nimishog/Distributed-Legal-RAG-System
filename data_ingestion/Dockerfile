@@ -20,7 +20,7 @@ RUN python3 -m rag_common.download_model
 COPY data_ingestion/src/ ./src/
 
 ENV MAX_INGESTION_CHUNKS=0 \
-    EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2 \
+    EMBEDDING_MODEL=snowflake/snowflake-arctic-embed-s \
     EMBEDDING_BATCH_SIZE=32 \
     ROUTER_HOST=cpp_router \
     ROUTER_PORT=8080 \

@@ -10,7 +10,14 @@
 
 class PostgresStorage : public StorageRepository {
 public:
-    explicit PostgresStorage(const std::string& conn_string, size_t pool_size = 4);
+    // hnsw_ef_search: candidate-list size for pgvector's HNSW index (pgvector
+    // default 40). A larger list brings the approximate search closer to the
+    // exact result that the Lambda shards compute.
+    static constexpr size_t kDefaultHnswEfSearch = 200;
+    static constexpr size_t kMaxHnswEfSearch = 1000;  // pgvector's upper bound
+
+    explicit PostgresStorage(const std::string& conn_string, size_t pool_size = 4,
+                             size_t hnsw_ef_search = kDefaultHnswEfSearch);
     ~PostgresStorage() override = default;
 
     void insert(const std::string& id,
@@ -45,6 +52,14 @@ private:
 
     std::string conn_string_;
     size_t pool_size_;
+    size_t hnsw_ef_search_;
+
+    // health() uses its own connection, not the query pool: when every pooled
+    // connection is busy serving searches, a health probe would otherwise wait
+    // behind them, time out at the router, and get a busy-but-working shard
+    // marked down.
+    std::unique_ptr<pqxx::connection> health_conn_;
+    std::mutex health_mutex_;
     std::vector<ConnectionWrapper> pool_;
     std::mutex pool_mutex_;
 

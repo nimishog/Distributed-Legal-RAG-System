@@ -27,7 +27,7 @@ The production design targets **10,000 users each sending one query every
 React SPA (Vercel) ──HTTPS──▶ Lambda Function URL (CORS, reserved-concurrency cap → 429)
   gateway Lambda  — FastAPI via Lambda Web Adapter
     answer cache (LRU → DynamoDB, TTL)  ── hit ──▶ response
-    ONNX all-MiniLM-L6-v2 embedding (384-d, fastembed)
+    ONNX snowflake-arctic-embed-s embedding (384-d, fastembed)
     lambda:Invoke ─▶ router Lambda (C++)
                        ├─ parallel Invoke ─▶ shard-0 Lambda (C++)  ┐ snapshots of
                        ├─ parallel Invoke ─▶ shard-1 Lambda (C++)  ├ s3://…/corpus/<version>/
@@ -52,7 +52,7 @@ Prometheus :9090 · Grafana :3000 · exporters
 | API gateway | FastAPI | Embedding, answer cache, fail-fast concurrency limit, LLM orchestration |
 | Router | C++17 | Consistent hashing, scatter-gather search, replicated writes (TCP mode) |
 | Shard nodes | C++17 | pgvector-backed (TCP mode) or in-memory AVX2 scan (Lambda mode) |
-| Embeddings | all-MiniLM-L6-v2 via ONNX (fastembed) | 384-d, shared by ingestion and query time (`rag_common/`) |
+| Embeddings | snowflake-arctic-embed-s via ONNX (fastembed) | 384-d, shared by ingestion and query time (`rag_common/`); chunks embedded with their section title |
 | LLM | OpenAI gpt-4o-mini | Answer generation with `[n]` citations |
 | Infra | AWS SAM (`infra/`) | Lambda, S3, DynamoDB, budget alert |
 
@@ -92,6 +92,13 @@ make eval URL=<GatewayUrl>        # deployed stack
 
 Results are written to `eval/results/retrieval-<timestamp>.json`. Ingest the
 full corpus first (the default), otherwise relevant passages may be missing.
+
+To compare models, chunking or hybrid search without the stack, use the
+offline harness (`eval/offline_eval.py`). Results and method:
+[docs/RETRIEVAL_EXPERIMENTS.md](docs/RETRIEVAL_EXPERIMENTS.md). Switching
+from all-MiniLM-L6-v2 to snowflake-arctic-embed-s with title-prefixed chunks
+raised recall@5 from 0.33 to 0.42 offline. **Re-ingest after changing the
+embedding model.**
 
 ### Capacity benchmark (local, no cloud cost)
 
@@ -148,7 +155,20 @@ How the router handles each operation:
   replication factor. With RF = 2, one shard down still gives full coverage.
 - **insert / batch_insert:** each chunk goes to the 2 shards its own id hashes
   to (primary + replica). A batch can therefore fan out to every shard.
-- **delete:** broadcast to every shard.
+- **delete:** broadcast to every shard. If any shard is marked unhealthy the
+  delete is refused (`UPSTREAM_FAILED`) rather than applied to the others, so
+  the deleted chunk cannot reappear when that shard recovers. Deletes are
+  idempotent; retry once the shard is back.
+
+Every write is executed; the router keeps no response cache. Inserts are
+upserts and deletes are idempotent, so a client may safely retry either.
+
+Local shards search pgvector's HNSW index with `hnsw.ef_search = 200`
+(`DB_HNSW_EF_SEARCH`, max 1000; pgvector's default is 40). That keeps the
+approximate search closer to the exact scan the Lambda shards do: on 3,000
+random 384-d vectors, top-10 agreement with the exact result rose from 0.55
+(ef 40) to 0.78 (ef 200). A query whose `top_k` exceeds it widens it for that
+query only, because pgvector < 0.8 stops an HNSW scan after `ef_search` rows.
 
 In Lambda mode the corpus is immutable: the ingestion workflow publishes a new
 snapshot version instead of writing in place.

@@ -54,20 +54,47 @@ class CircuitBreaker:
     failure_threshold: int = 5
     success_threshold: int = 2
     timeout: float = 30.0
+    # Trial calls allowed at once while HALF_OPEN. The rest are rejected, so
+    # a recovering dependency gets one probe instead of the full backlog.
+    half_open_max_probes: int = 1
     _state: CircuitState = field(default=CircuitState.CLOSED, init=False)
     _failure_count: int = field(default=0, init=False)
     _success_count: int = field(default=0, init=False)
     _last_failure_time: float = field(default=0, init=False)
+    _probes_in_flight: int = field(default=0, init=False)
     _lock: Lock = field(default_factory=Lock, init=False)
+
+    def _refresh_locked(self) -> None:
+        if self._state == CircuitState.OPEN and time.time() - self._last_failure_time >= self.timeout:
+            self._state = CircuitState.HALF_OPEN
+            self._success_count = 0
+            self._probes_in_flight = 0
+            logger.info("Circuit breaker transitioning to HALF_OPEN")
 
     def get_state(self) -> CircuitState:
         with self._lock:
-            if self._state == CircuitState.OPEN:
-                if time.time() - self._last_failure_time >= self.timeout:
-                    self._state = CircuitState.HALF_OPEN
-                    self._success_count = 0
-                    logger.info("Circuit breaker transitioning to HALF_OPEN")
+            self._refresh_locked()
             return self._state
+
+    def before_call(self) -> Optional[bool]:
+        """Admit a call. None = rejected; True = admitted as a half-open probe
+        (the caller must call end_probe() when it finishes); False = admitted
+        normally (circuit closed)."""
+        with self._lock:
+            self._refresh_locked()
+            if self._state == CircuitState.OPEN:
+                return None
+            if self._state == CircuitState.HALF_OPEN:
+                if self._probes_in_flight >= self.half_open_max_probes:
+                    return None
+                self._probes_in_flight += 1
+                return True
+            return False
+
+    def end_probe(self) -> None:
+        with self._lock:
+            if self._probes_in_flight > 0:
+                self._probes_in_flight -= 1
 
     def record_success(self):
         with self._lock:
@@ -146,7 +173,8 @@ def retry_with_backoff(
             last_exception = None
 
             for attempt in range(max_retries + 1):
-                if circuit_breaker and not circuit_breaker.is_available():
+                probe = circuit_breaker.before_call() if circuit_breaker else False
+                if probe is None:
                     _observe_state(component, operation, circuit_breaker)
                     raise CircuitBreakerOpenError(component, operation)
 
@@ -192,6 +220,9 @@ def retry_with_backoff(
                         RETRY_ATTEMPTS.labels(
                             component=component, operation=operation, result="failed"
                         ).inc()
+                finally:
+                    if probe:
+                        circuit_breaker.end_probe()
 
             raise last_exception
 
@@ -221,7 +252,8 @@ def async_retry_with_backoff(
             last_exception = None
 
             for attempt in range(max_retries + 1):
-                if circuit_breaker and not circuit_breaker.is_available():
+                probe = circuit_breaker.before_call() if circuit_breaker else False
+                if probe is None:
                     _observe_state(component, operation, circuit_breaker)
                     raise CircuitBreakerOpenError(component, operation)
 
@@ -268,6 +300,9 @@ def async_retry_with_backoff(
                             component=component, operation=operation, result="failed"
                         ).inc()
                         raise last_exception
+                finally:
+                    if probe:
+                        circuit_breaker.end_probe()
 
         return wrapper
     return decorator

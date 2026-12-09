@@ -133,7 +133,7 @@ What the numbers show:
 | CPU | 0.14 | 0.24 | 0.34 | 0.42 | 0.216 | 48/100 | 33 ms |
 | GPU | 0.14 | 0.24 | 0.35 | 0.42 | 0.216 | 48/100 | 12 ms |
 
-The two runs differ by one question at recall@5, because CPU and CUDA embeddings differ slightly numerically. Retrieval quality is low: all-MiniLM-L6-v2 is a small general-purpose model, and 48 of 100 relevant passages are not in the top 30 chunks. A legal-domain or larger embedding model is the obvious next step.
+The two runs differ by one question at recall@5, because CPU and CUDA embeddings differ slightly numerically. Retrieval quality is low: all-MiniLM-L6-v2 is a small general-purpose model, and 48 of 100 relevant passages are not in the top 30 chunks. The default model has since changed to snowflake-arctic-embed-s with title-prefixed chunks (recall@5 0.42 offline; see [RETRIEVAL_EXPERIMENTS.md](RETRIEVAL_EXPERIMENTS.md)). These capacity and latency figures were measured with MiniLM and should be re-run.
 
 Raw outputs: `bench-results/cpu/` and `bench-results/gpu/` (per-step k6 summaries, `results.md`, `environment.json`, `grafana-links.md`), and `eval/results/`.
 

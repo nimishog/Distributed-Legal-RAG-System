@@ -116,7 +116,7 @@ async def test_llm_client_uses_batcher_only_when_enabled(monkeypatch):
 
     fake_model = type("E", (), {
         "embed_query": lambda self, t: [1.0],
-        "embed": lambda self, texts: [[2.0] for _ in texts],
+        "embed_queries": lambda self, texts: [[2.0] for _ in texts],
         "device": "cpu",
     })()
     # The autouse fixture stubs _load_embedding_model; install our fake there.
@@ -130,3 +130,18 @@ async def test_llm_client_uses_batcher_only_when_enabled(monkeypatch):
         assert await client.embed_query_async("q") == [2.0]
     finally:
         await client.close()
+
+
+def test_batched_gateway_path_embeds_questions_with_the_query_instruction(monkeypatch):
+    # LLMClient._embed_many feeds the micro-batcher with *questions*, so it
+    # must use embed_queries (query instruction), not embed (documents).
+    from unittest.mock import MagicMock
+
+    from src.services.llm_client import LLMClient
+
+    model = MagicMock()
+    model.embed_queries.return_value = [[0.0] * 384]
+    monkeypatch.setattr(LLMClient, "_load_embedding_model", lambda self: model)
+    LLMClient()._embed_many(["what is theft"])
+    model.embed_queries.assert_called_once_with(["what is theft"])
+    model.embed.assert_not_called()

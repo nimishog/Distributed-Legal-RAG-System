@@ -244,6 +244,29 @@ class TestRouterDBProtocol:
         if response["results"]:
             assert response["results"][0]["id"] != doc_id
 
+    def test_reinsert_after_delete_is_not_replayed(self, router_client):
+        # Regression: the router used to cache non-search responses by request
+        # body for 5 s, so an identical re-insert right after a delete got the
+        # cached "ok" and was never written.
+        doc_id = track(new_id())
+        embedding = random_vec()
+        insert = {
+            "op": "insert",
+            "id": doc_id,
+            "text": "Inserted, deleted, inserted again.",
+            "embedding": embedding,
+            "metadata": {},
+        }
+        search = {"op": "search", "embedding": embedding, "top_k": 1}
+
+        assert router_client.send_request(insert).get("status") == "ok"
+        assert router_client.send_request({"op": "delete", "ids": [doc_id]}).get("status") == "ok"
+        assert router_client.send_request(insert).get("status") == "ok"
+
+        response = router_client.send_request(search)
+        assert response.get("status") == "ok"
+        assert response["results"] and response["results"][0]["id"] == doc_id
+
     def test_search_fans_out_to_all_shards(self, router_client):
         doc_id = track(new_id())
         embedding = random_vec()

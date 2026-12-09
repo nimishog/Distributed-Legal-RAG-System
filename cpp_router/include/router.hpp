@@ -92,9 +92,6 @@ private:
     bool handle_write(const nlohmann::json& req, const std::string& raw_request, std::string& response);
     bool handle_delete(const std::string& raw_request, std::string& response);
 
-    static std::string request_digest(const std::string& request);
-    void prune_request_cache_locked(std::chrono::steady_clock::time_point now);
-
     std::optional<ResolvedEndpoint> resolve_hostname(const std::string& hostname);
     struct sockaddr_in create_sockaddr(const ResolvedEndpoint& endpoint);
 
@@ -127,16 +124,6 @@ private:
     std::condition_variable stop_cv_;
     const std::chrono::seconds shutdown_timeout_{30};  // 30 seconds graceful shutdown timeout
     std::atomic<int> in_flight_requests_{0};
-
-    // Request deduplication cache
-    struct RequestCacheEntry {
-        std::string response;
-        std::chrono::steady_clock::time_point expires_at;
-    };
-    std::mutex dedup_mutex_;
-    std::unordered_map<std::string, RequestCacheEntry> request_cache_;
-    std::chrono::steady_clock::time_point last_cache_prune_{};
-    const std::chrono::seconds dedup_ttl_{5};  // 5 second TTL for deduplication
 };
 
 #endif

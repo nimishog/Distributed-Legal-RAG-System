@@ -2,6 +2,7 @@ from fastapi import Request, HTTPException, Depends
 from fastapi.security import APIKeyHeader
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
+import hmac
 import logging
 
 from ..config import get_settings
@@ -9,6 +10,11 @@ from ..config import get_settings
 logger = logging.getLogger(__name__)
 
 API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def api_key_matches(provided: str, expected: str) -> bool:
+    """Constant-time comparison, so response timing does not leak the key."""
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
 class APIKeyAuthMiddleware(BaseHTTPMiddleware):
@@ -31,7 +37,7 @@ class APIKeyAuthMiddleware(BaseHTTPMiddleware):
                     status_code=401,
                     content={"detail": "Missing API key. Provide X-API-Key header."}
                 )
-            if api_key != self.settings.api_key:
+            if not api_key_matches(api_key, self.settings.api_key):
                 logger.warning(f"Invalid API key for {request.url.path}")
                 return JSONResponse(
                     status_code=403,
@@ -46,6 +52,6 @@ async def verify_api_key(api_key: str = Depends(API_KEY_HEADER)) -> str:
     if settings.api_key:
         if not api_key:
             raise HTTPException(status_code=401, detail="Missing API key")
-        if api_key != settings.api_key:
+        if not api_key_matches(api_key, settings.api_key):
             raise HTTPException(status_code=403, detail="Invalid API key")
     return api_key or ""

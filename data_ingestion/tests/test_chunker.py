@@ -1,4 +1,5 @@
 import pytest
+from src import chunker
 from src.chunker import CHUNK_OVERLAP, CHUNK_SIZE, split_legal_text, chunk_document
 
 def test_split_legal_text():
@@ -55,3 +56,25 @@ def test_identical_text_in_different_passages_gets_distinct_ids():
     assert a[0]["id"] != b[0]["id"]
     assert a[0]["metadata"]["id"] == "passage-1"
     assert b[0]["metadata"]["id"] == "passage-2"
+
+
+def test_embed_text_adds_title_to_every_chunk_but_stored_text_is_unchanged(monkeypatch):
+    monkeypatch.setattr(chunker, "CHUNK_SIZE", 8)
+    monkeypatch.setattr(chunker, "CHUNK_OVERLAP", 0)
+    doc = {
+        "text": "# 7.5 Theft\n\nFirst paragraph about theft here.[^1]\n\nSecond paragraph about intent to deprive.",
+        "metadata": {"id": "7.5-c1-s1", "title": "7.5 Theft"},
+    }
+    chunks = chunker.chunk_document(doc)
+    assert len(chunks) >= 2
+    for c in chunks:
+        assert c["embed_text"].startswith("7.5 Theft")
+        assert "[^1]" not in c["embed_text"] and not c["embed_text"].startswith("#")
+    assert chunks[0]["text"].startswith("# 7.5 Theft")  # stored text keeps the original
+    assert not chunks[1]["text"].startswith("7.5 Theft")  # only the embedded text gains the title
+
+
+def test_embed_text_does_not_repeat_a_title_already_present():
+    doc = {"text": "# 1.1 Intro\n\nShort.", "metadata": {"id": "1.1-c1-s1", "title": "1.1 Intro"}}
+    (chunk,) = chunker.chunk_document(doc)
+    assert chunk["embed_text"] == "1.1 Intro Short."  # chunker joins paragraphs with a space

@@ -6,12 +6,13 @@ import hashlib
 from pathlib import Path
 from typing import List, Dict, Any
 
+from rag_common.embedding import document_text
 from src.limits import describe, max_chunks
 
 MAX_CHUNKS = max_chunks()  # None = full corpus
-# Sizes are in words. all-MiniLM-L6-v2 truncates at 256 word-pieces (~190
-# English words; legal text tokenises denser), so chunks are kept well below
-# that limit -- otherwise the tail of every chunk is silently not embedded.
+# Sizes are in words. Chunks stay well below the embedding model's input limit
+# (512 word-pieces for snowflake-arctic-embed-s; legal text tokenises dense),
+# so the tail of a chunk is never silently left out of its embedding.
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "180"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "30"))
 
@@ -94,6 +95,9 @@ def chunk_document(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         results.append({
             "id": chunk_id,
             "text": chunk_text,
+            # What gets embedded (title + cleaned text); "text" is what is
+            # stored and shown. Not sent to the shards.
+            "embed_text": document_text(chunk_text, metadata.get("title", "")),
             "metadata": chunk_metadata
         })
 

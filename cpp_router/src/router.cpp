@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <nlohmann/json.hpp>
 #include <cctype>
-#include <openssl/sha.h>
 
 using json = nlohmann::json;
 
@@ -46,11 +45,6 @@ static LogLevel g_log_level = []() {
 constexpr size_t MAX_FRAME_SIZE = 16 * 1024 * 1024;  // 16 MB
 constexpr size_t MAX_HTTP_HEADER_SIZE = 16 * 1024;   // 16 KB
 constexpr size_t DEFAULT_POOL_SIZE = 8;
-constexpr std::chrono::seconds HEALTH_INTERVAL{10};
-constexpr std::chrono::seconds IDLE_TIMEOUT{60};
-constexpr std::chrono::seconds SHUTDOWN_TIMEOUT{30};
-constexpr std::chrono::seconds DEDUP_TTL{5};
-constexpr std::chrono::seconds DNS_TTL{300};
 constexpr size_t REPLICATION_FACTOR = 2;
 
 namespace {
@@ -706,19 +700,6 @@ void Router::handle_client(int client_fd) {
 
         std::string op = req.value("op", "");
 
-        // Request deduplication: return a recent identical response if present.
-        // Keyed by a SHA-256 digest so large batch payloads are not retained.
-        const std::string cache_key = request_digest(request);
-        {
-            std::lock_guard<std::mutex> lock(dedup_mutex_);
-            auto now = std::chrono::steady_clock::now();
-            auto it = request_cache_.find(cache_key);
-            if (it != request_cache_.end() && it->second.expires_at > now) {
-                write_frame(client_fd, it->second.response);
-                continue;
-            }
-        }
-
         std::string response;
         bool handled = false;
 
@@ -752,14 +733,10 @@ void Router::handle_client(int client_fd) {
             break;
         }
 
-        // Do not cache search responses: they are not idempotent across
-        // inserts/deletes and would return stale results.
-        if (op != "search" && response.find("\"status\":\"ok\"") != std::string::npos) {
-            std::lock_guard<std::mutex> lock(dedup_mutex_);
-            const auto now = std::chrono::steady_clock::now();
-            prune_request_cache_locked(now);
-            request_cache_[cache_key] = RequestCacheEntry{response, now + dedup_ttl_};
-        }
+        // No response replay cache: inserts are idempotent upserts and deletes
+        // are idempotent, so a retried request is safe to execute again. A
+        // replay cache keyed on the request body would instead return a stale
+        // "ok" for insert -> delete -> insert (the second insert never runs).
 
         // Upstream calls are bounded by per-socket timeouts in
         // ensure_connected(), so the real outcome is always reported. (A
@@ -806,26 +783,6 @@ bool Router::handle_search(const json& req, const std::string& raw_request, std:
     response = merge_search_results(raw_responses, top_k, hash_ring_.get_all_nodes().size(),
                                     REPLICATION_FACTOR);
     return true;
-}
-
-std::string Router::request_digest(const std::string& request) {
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const unsigned char*>(request.data()), request.size(), digest);
-    return std::string(reinterpret_cast<const char*>(digest), SHA256_DIGEST_LENGTH);
-}
-
-void Router::prune_request_cache_locked(std::chrono::steady_clock::time_point now) {
-    // Sweep at most once per second; each entry is a 32-byte key plus a small
-    // response, and entries expire after dedup_ttl_.
-    if (now - last_cache_prune_ < std::chrono::seconds(1)) return;
-    last_cache_prune_ = now;
-    for (auto it = request_cache_.begin(); it != request_cache_.end();) {
-        if (it->second.expires_at <= now) {
-            it = request_cache_.erase(it);
-        } else {
-            ++it;
-        }
-    }
 }
 
 bool Router::handle_write(const json& req, const std::string& raw_request, std::string& response) {
@@ -948,9 +905,17 @@ bool Router::handle_write(const json& req, const std::string& raw_request, std::
 }
 
 bool Router::handle_delete(const std::string& raw_request, std::string& response) {
-    auto nodes = healthy_nodes(hash_ring_.get_all_nodes());
+    // Fail closed: a delete must reach every shard on the ring. Skipping a
+    // shard that is marked unhealthy would leave its copy behind, and the
+    // deleted chunk would reappear in search results once it recovers.
+    // Deletes are idempotent, so the caller can simply retry later.
+    const auto nodes = hash_ring_.get_all_nodes();
     if (nodes.empty()) {
-        response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"No healthy database nodes"})";
+        response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"No database nodes"})";
+        return true;
+    }
+    if (healthy_nodes(nodes).size() != nodes.size()) {
+        response = R"({"status":"error","code":"UPSTREAM_FAILED","message":"A shard is unavailable; delete not applied, retry later"})";
         return true;
     }
 
@@ -968,7 +933,7 @@ bool Router::handle_delete(const std::string& raw_request, std::string& response
         }
     }
 
-    // A broadcast delete must succeed on every healthy shard before we report
+    // A broadcast delete must succeed on every shard before we report
     // success to the caller. Partial deletes leave the system in an
     // inconsistent state where a document can still be found on a shard that
     // did not acknowledge the deletion.

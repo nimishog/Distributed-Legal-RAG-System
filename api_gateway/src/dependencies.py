@@ -47,7 +47,7 @@ def get_answer_cache() -> AnswerCache:
             ttl_seconds=s.answer_cache_ttl_seconds,
             lru_size=s.answer_cache_lru_size,
             # Anything that changes the answer belongs in the key namespace.
-            namespace=f"{s.corpus_version}|{s.llm_mode}|{s.openai_model}",
+            namespace=f"{s.corpus_version}|{s.embedding_model}|{s.llm_mode}|{s.openai_model}",
             region=s.aws_region,
         )
     return _answer_cache

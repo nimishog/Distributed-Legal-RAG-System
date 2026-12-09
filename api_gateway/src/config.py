@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
     embedding_model: str = Field(
-        default="sentence-transformers/all-MiniLM-L6-v2",
+        default="snowflake/snowflake-arctic-embed-s",
         alias="EMBEDDING_MODEL"
     )
     # cpu | cuda (cuda needs the GPU image, api_gateway/Dockerfile.gpu).

@@ -119,7 +119,8 @@ class LLMClient:
         return self._load_embedding_model().embed_query(text)
 
     def _embed_many(self, texts):
-        return self._load_embedding_model().embed(texts)
+        # Questions, so the model's query instruction applies (as in embed_query).
+        return self._load_embedding_model().embed_queries(texts)
 
     @property
     def batching_enabled(self) -> bool:

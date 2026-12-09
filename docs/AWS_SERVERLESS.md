@@ -8,7 +8,7 @@ items, ECR images, 7-day logs) costs anything at idle.
 Vercel SPA ──HTTPS──▶ Lambda Function URL
   gateway Lambda   (api_gateway image: FastAPI + Lambda Web Adapter)
     1. answer cache: in-process LRU → DynamoDB (on-demand, TTL)
-    2. ONNX all-MiniLM-L6-v2 query embedding (fastembed, no torch)
+    2. ONNX snowflake-arctic-embed-s query embedding (fastembed, no torch)
     3. lambda:Invoke router  ──▶  router Lambda (C++, ROLE=router)
                                     parallel Invoke → shard-0 / shard-1 / shard-2
                                     (C++, ROLE=shard, snapshots in memory)

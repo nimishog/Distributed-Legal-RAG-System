@@ -302,3 +302,26 @@ class TestSearchEndpoint:
         assert (await async_client.post("/api/search", json={"question": "q"})).status_code == 504
         mock_router_client.search.side_effect = ConnectionError("down")
         assert (await async_client.post("/api/search", json={"question": "q"})).status_code == 503
+
+
+class TestEmbeddingErrorHandling:
+    @pytest.mark.asyncio
+    async def test_ask_embedding_failure_is_not_reported_as_llm(self, async_client, mock_router_client, mock_llm_client):
+        mock_llm_client.embed_query_async.side_effect = RuntimeError("onnxruntime failure")
+
+        response = await async_client.post("/api/ask", json={"question": "Test question", "top_k": 5})
+
+        assert response.status_code == 503
+        assert response.json()["detail"] == "Embedding service unavailable"
+        mock_router_client.search.assert_not_awaited()
+        mock_llm_client.generate_answer.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_search_embedding_failure_is_503(self, async_client, mock_router_client, mock_llm_client):
+        mock_llm_client.embed_query_async.side_effect = RuntimeError("onnxruntime failure")
+
+        response = await async_client.post("/api/search", json={"question": "q"})
+
+        assert response.status_code == 503
+        assert response.json()["detail"] == "Embedding service unavailable"
+        mock_router_client.search.assert_not_awaited()

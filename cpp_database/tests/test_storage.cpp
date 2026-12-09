@@ -24,6 +24,7 @@ static const std::string ID3 = uid(3);
 class PostgresStorageTest : public ::testing::Test {
 protected:
     static std::unique_ptr<PostgresStorage> storage;
+    static std::string conn_string;
 
     static void SetUpTestSuite() {
         const char* db_host = std::getenv("TEST_DB_HOST");
@@ -45,6 +46,7 @@ protected:
                            " user=" + std::string(db_user) +
                            " password=" + std::string(db_pass);
 
+        conn_string = conn;
         storage = std::make_unique<PostgresStorage>(conn, 2);
 
         auto health = storage->health();
@@ -75,6 +77,35 @@ protected:
 };
 
 std::unique_ptr<PostgresStorage> PostgresStorageTest::storage = nullptr;
+std::string PostgresStorageTest::conn_string;
+
+TEST_F(PostgresStorageTest, TopKAboveEfSearchIsNotTruncated) {
+    if (!storage) GTEST_SKIP() << "Test database not configured.";
+    // pgvector < 0.8 stops an HNSW scan after hnsw.ef_search rows. With
+    // ef_search = 2, a top_k of 10 must still return 10 rows on any version
+    // (search widens ef_search per query when top_k exceeds it).
+    PostgresStorage narrow(conn_string, 1, /*hnsw_ef_search=*/2);
+    for (int i = 0; i < 10; ++i) {
+        std::vector<float> e(384, 0.01f);
+        e[i] = 1.0f;
+        narrow.insert(uid(100 + i), "ef_search row " + std::to_string(i), e, json::object());
+    }
+    std::vector<float> query(384, 0.01f);
+    query[0] = 1.0f;
+    const auto results = narrow.search(query, 10);
+    EXPECT_EQ(results.size(), 10u);
+}
+
+TEST_F(PostgresStorageTest, HealthOnDedicatedConnectionIsRepeatable) {
+    if (!storage) GTEST_SKIP() << "Test database not configured.";
+    // health() opens its own connection on first use and reuses it; queries
+    // in between still go through the (single-connection) pool.
+    PostgresStorage one(conn_string, 1);
+    EXPECT_TRUE(one.health().healthy);
+    std::vector<float> query(384, 0.01f);
+    EXPECT_NO_THROW(one.search(query, 1));
+    EXPECT_TRUE(one.health().healthy);
+}
 
 TEST_F(PostgresStorageTest, InsertAndSearch) {
     if (!storage) GTEST_SKIP() << "Test database not configured.";
