@@ -100,6 +100,17 @@ then `make bench-local`. This runs a stepped k6 test with k6 pinned to its
 own CPU threads and reports the highest request rate that meets every
 steady-state threshold. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
+Measured on a Ryzen 7 7840HS, with the stack on 6 cores and the mock LLM
+(retrieval only, `/api/search`):
+
+| Query embeddings | Sustained | Steady p95 | recall@5 / recall@10 |
+|---|---|---|---|
+| CPU (ONNX) | 500 req/s (≈ 2,500 users) | 38 ms | 0.34 / 0.42 |
+| GPU (RTX 4060 Laptop) | 1,000 req/s (≈ 5,000 users) | 164 ms | 0.35 / 0.42 |
+
+The 2,000 req/s target is not met locally: the stack's CPU threads saturate
+first.
+
 ### Serverless parity check (local)
 
 Runs the actual Lambda images through the Runtime Interface Emulator, using

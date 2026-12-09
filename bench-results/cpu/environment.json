@@ -1,0 +1,13 @@
+{
+  "cpu": "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics",
+  "threads": 16,
+  "memory_gb": 30.1,
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "kernel": "7.0.0-48-generic",
+  "embedding_device": "cpu",
+  "embedding_batching": true,
+  "endpoint": "search",
+  "stack_cpus": "0-11",
+  "k6_cpus": "12-15",
+  "git_commit": "657dcf3"
+}

@@ -1,0 +1,1 @@
+{"target_rps": 1500.0, "achieved_rps": 1137.2, "steady_requests": 204701, "p50_ms": 2609.129703, "p95_ms": 3003.933086, "p99_ms": 3175.659464, "error_rate": 0.0, "throttled_rate": 0.0, "warmup_p95_ms": 8.623556200000003, "ramp_p95_ms": 1110.0201340499998, "dropped_iterations": 68614, "passed": false}

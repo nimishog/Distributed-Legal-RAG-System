@@ -63,3 +63,12 @@ Thumbs.db
 
 # k6 load-test output
 summary.json
+
+# Local benchmark runs: keep the results (summaries, step JSON, results.md,
+# environment.json, grafana-links.md, gpu-util.csv), ignore logs and helpers
+bench-results/**/*.log
+bench-results/**/k6-*-times.txt
+
+# Local backups of .env (may hold secrets)
+.env.bak*
+.env.*.bak
