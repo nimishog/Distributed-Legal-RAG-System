@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import App from '../src/App';
-import LandingPage, { HERO_TEXT } from '../src/pages/LandingPage';
+import LandingPage, { HERO_PHRASES, HERO_PREFIX, HERO_TEXT } from '../src/pages/LandingPage';
 import MessageBubble from '../src/components/MessageBubble';
 import { apiClient } from '../src/api/axios_client';
 import { THEME_STORAGE_KEY, getInitialTheme } from '../src/lib/theme';
@@ -59,24 +59,62 @@ describe('landing page', () => {
     expect(screen.getByRole('heading', { level: 1, name: HERO_TEXT })).toBeInTheDocument();
   });
 
-  it('types the hero line one character at a time', () => {
+  // Advance fake time in small steps until the typed text matches, recording
+  // every intermediate text so the test can check what happened on the way.
+  function advanceUntil(el, predicate, seen, limitMs = 20000) {
+    for (let t = 0; t < limitMs; t += 20) {
+      act(() => vi.advanceTimersByTime(20));
+      seen.push(el.textContent);
+      if (predicate(el.textContent)) return true;
+    }
+    return false;
+  }
+
+  it('types a tagline, deletes it back to the prefix, then types the next one', () => {
     vi.useFakeTimers();
     render(<LandingPage navigate={() => {}} theme="dark" onToggleTheme={() => {}} />);
     const typed = screen.getByTestId('hero-typed');
     expect(typed.textContent).toBe('');
 
-    act(() => vi.advanceTimersByTime(600));
-    expect(typed.textContent.length).toBeGreaterThan(0);
-    expect(typed.textContent.length).toBeLessThan(HERO_TEXT.length);
+    const seen = [];
+    // Types the first full line, one character at a time.
+    expect(advanceUntil(typed, (t) => t === HERO_PREFIX + HERO_PHRASES[0], seen)).toBe(true);
+    expect(seen.some((t) => t.length > 0 && t.length < HERO_TEXT.length)).toBe(true);
 
-    act(() => vi.advanceTimersByTime(10000));
+    // Deletes back to the prefix, never past it.
+    expect(advanceUntil(typed, (t) => t === HERO_PREFIX, seen)).toBe(true);
+    expect(seen.every((t) => t.length <= HERO_PREFIX.length || t.startsWith(HERO_PREFIX.trim()))).toBe(true);
+
+    // Then types the second tagline.
+    expect(advanceUntil(typed, (t) => t === HERO_PREFIX + HERO_PHRASES[1], seen)).toBe(true);
+  });
+
+  it('cycles back to the first tagline after the last', () => {
+    vi.useFakeTimers();
+    render(<LandingPage navigate={() => {}} theme="dark" onToggleTheme={() => {}} />);
+    const typed = screen.getByTestId('hero-typed');
+    const seen = [];
+    const last = HERO_PREFIX + HERO_PHRASES[HERO_PHRASES.length - 1];
+    expect(advanceUntil(typed, (t) => t === last, seen, 120000)).toBe(true);
+    expect(advanceUntil(typed, (t) => t === HERO_TEXT, seen, 20000)).toBe(true);
+  });
+
+  it('shows the first full line without animating when reduced motion is on', () => {
+    setReducedMotion(true);
+    vi.useFakeTimers();
+    render(<LandingPage navigate={() => {}} theme="dark" onToggleTheme={() => {}} />);
+    const typed = screen.getByTestId('hero-typed');
+    expect(typed.textContent).toBe(HERO_TEXT);
+    act(() => vi.advanceTimersByTime(30000));
     expect(typed.textContent).toBe(HERO_TEXT);
   });
 
-  it('shows the whole hero line at once with reduced motion', () => {
-    setReducedMotion(true);
+  it('reserves room for the longest tagline so the page does not jump', () => {
     render(<LandingPage navigate={() => {}} theme="dark" onToggleTheme={() => {}} />);
-    expect(screen.getByTestId('hero-typed').textContent).toBe(HERO_TEXT);
+    const heading = screen.getByRole('heading', { level: 1 });
+    for (const phrase of HERO_PHRASES) {
+      expect(heading.textContent).toContain(phrase);
+    }
   });
 
   it('"Start researching" navigates to the chat', () => {

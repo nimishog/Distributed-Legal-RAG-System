@@ -12,14 +12,20 @@ import {
 } from '../components/icons';
 import { DOC_SECTIONS, LINKS } from '../config/links';
 import { Link } from '../lib/router';
-import { useTypewriter } from '../lib/useTypewriter';
+import { useTypewriterLoop } from '../lib/useTypewriter';
 
-// The hero line, split so the second part gets the accent gradient.
-export const HERO_SEGMENTS = [
-  { text: 'Legal research, ', className: '' },
-  { text: 'grounded in the source.', className: 'text-gradient' },
+// The hero line: a fixed prefix, then taglines that are typed, deleted and
+// replaced in turn. Each one names something the system actually does.
+export const HERO_PREFIX = 'Legal research, ';
+export const HERO_PHRASES = [
+  'grounded in the source.',
+  'with citations you can check.',
+  'searched across sharded C++ nodes.',
+  'still answering when a shard fails.',
+  'scaled to zero when idle.',
 ];
-export const HERO_TEXT = HERO_SEGMENTS.map((s) => s.text).join('');
+// What screen readers announce (the animation itself is hidden from them).
+export const HERO_TEXT = HERO_PREFIX + HERO_PHRASES[0];
 
 const FEATURES = [
   {
@@ -77,40 +83,41 @@ function External({ href, children, className = '' }) {
   );
 }
 
-function TypewriterHeadline() {
-  const { count } = useTypewriter(HERO_TEXT);
+const caret = (
+  <span className="ml-1 inline-block h-[0.85em] w-[3px] translate-y-[0.08em] rounded-sm bg-amber-500 align-baseline animate-blink" />
+);
 
-  // Render the first `limit` characters across the styled segments.
-  const render = (limit) => {
-    let remaining = limit;
-    return HERO_SEGMENTS.map((seg, i) => {
-      const shown = seg.text.slice(0, Math.max(0, remaining));
-      remaining -= seg.text.length;
-      return shown ? (
-        <span key={i} className={seg.className}>
-          {shown}
-        </span>
-      ) : null;
-    });
-  };
-
-  const caret = (
-    <span className="ml-1 inline-block h-[0.85em] w-[3px] translate-y-[0.08em] rounded-sm bg-amber-500 align-baseline animate-blink" />
+// Prefix in the normal colour, the tagline in the accent gradient.
+function HeroLine({ text }) {
+  const prefix = text.slice(0, HERO_PREFIX.length);
+  const phrase = text.slice(HERO_PREFIX.length);
+  return (
+    <>
+      {prefix}
+      {phrase && <span className="text-gradient">{phrase}</span>}
+      {caret}
+    </>
   );
+}
+
+function TypewriterHeadline() {
+  const { index, count } = useTypewriterLoop(HERO_PREFIX, HERO_PHRASES);
+  const typed = (HERO_PREFIX + HERO_PHRASES[index]).slice(0, count);
 
   return (
     <h1
       aria-label={HERO_TEXT}
-      className="relative text-balance text-5xl font-semibold leading-[1.05] tracking-tight text-zinc-900 dark:text-white sm:text-6xl lg:text-[4.25rem]"
+      className="grid text-balance text-5xl font-semibold leading-[1.05] tracking-tight text-zinc-900 dark:text-white sm:text-6xl lg:text-[4.25rem]"
     >
-      {/* The full line, invisible, reserves the final height so nothing below jumps while typing. */}
-      <span className="invisible" aria-hidden="true">
-        {render(HERO_TEXT.length)}
-        {caret}
-      </span>
-      <span className="absolute inset-0" aria-hidden="true" data-testid="hero-typed">
-        {render(count)}
-        {caret}
+      {/* Every full line sits invisibly in the same grid cell, so the heading
+          is always as tall as the longest tagline and nothing below jumps. */}
+      {HERO_PHRASES.map((phrase) => (
+        <span key={phrase} className="invisible col-start-1 row-start-1" aria-hidden="true">
+          <HeroLine text={HERO_PREFIX + phrase} />
+        </span>
+      ))}
+      <span className="col-start-1 row-start-1" aria-hidden="true" data-testid="hero-typed">
+        <HeroLine text={typed} />
       </span>
     </h1>
   );
