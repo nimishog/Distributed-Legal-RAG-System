@@ -3,7 +3,7 @@
 # Common commands for development, testing, and deployment
 # ==========================================
 
-.PHONY: help build up down logs test test-cpp test-py test-frontend ingest health prometheus grafana deploy-local clean prune \
+.PHONY: help build up down logs test test-cpp test-py test-frontend ingest health prometheus grafana clean prune \
         shards build-serverless serverless-up serverless-health sam-validate deploy-loadtest load-test-10k eval \
         aws-quota aws-quota-request bench-up bench-down bench-local bench-ingest
 
@@ -54,8 +54,7 @@ help:
 	@echo "  make load-test      - k6 smoke test against the local stack"
 	@echo "  make load-test-10k  - 2,000 req/s (10k users / 5 s) against URL=<gateway url> [ENDPOINT=search|ask]"
 	@echo ""
-	@echo "Production Deployment:"
-	@echo "  make deploy-local   - Deploy to local Docker (simulate prod)"
+	@echo "Maintenance:"
 	@echo "  make clean          - Remove all containers, volumes, images"
 	@echo "  make prune          - Docker system prune (nuclear option)"
 
@@ -65,7 +64,6 @@ help:
 
 SHELL := /bin/bash
 COMPOSE_FILE := docker-compose.local.yml
-COMPOSE_PROD := docker-compose.prod.yml
 K6_SCRIPT := k6-load-test.js
 FRONTEND_DIR := frontend
 # Standalone docker-compose v2 binary.
@@ -243,21 +241,11 @@ aws-quota-request:
 	  --service-code lambda --quota-code $(LAMBDA_QUOTA_CODE) --desired-value $(QUOTA)
 
 # ==========================================
-# Production Simulation (Local)
-# ==========================================
-
-deploy-local:
-	@echo "Starting production-like stack locally..."
-	@$(DOCKER_COMPOSE) -f $(COMPOSE_PROD) up -d --build
-	@echo "Production stack running on localhost:80/443 (requires SSL certs)"
-
-# ==========================================
 # Maintenance
 # ==========================================
 
 clean:
 	$(DOCKER_COMPOSE) -f $(COMPOSE_FILE) down -v --rmi all --remove-orphans
-	$(DOCKER_COMPOSE) -f $(COMPOSE_PROD) down -v --rmi all --remove-orphans 2>/dev/null || true
 
 prune:
 	docker system prune -af --volumes

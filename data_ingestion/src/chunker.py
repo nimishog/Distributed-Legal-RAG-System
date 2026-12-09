@@ -62,12 +62,24 @@ def split_legal_text(text: str) -> List[str]:
 
     return chunks
 
+def make_chunk_id(doc_key: str, chunk_index: int, chunk_text: str) -> str:
+    """Stable UUID for one chunk of one passage.
+
+    The passage id and chunk position are part of the key, so identical text
+    in two passages gets two ids instead of one row overwriting the other
+    (which would make the retrieval eval score a correct hit as a miss).
+    """
+    digest = hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{doc_key}\x1f{chunk_index}\x1f{digest}"))
+
+
 def chunk_document(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Chunk a single document preserving metadata."""
     text = doc.get("text", "")
     metadata = doc.get("metadata", {})
 
     chunks = split_legal_text(text)
+    doc_key = str(metadata.get("id") or metadata.get("source") or "")
     results = []
 
     for i, chunk_text in enumerate(chunks):
@@ -78,12 +90,7 @@ def chunk_document(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "char_length": len(chunk_text),
             "token_estimate": len(chunk_text.split())
         })
-        chunk_id = str(
-            uuid.uuid5(
-                uuid.NAMESPACE_URL,
-                hashlib.sha256(chunk_text.encode("utf-8")).hexdigest(),
-            )
-        )
+        chunk_id = make_chunk_id(doc_key, i, chunk_text)
         results.append({
             "id": chunk_id,
             "text": chunk_text,

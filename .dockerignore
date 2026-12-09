@@ -9,6 +9,5 @@
 data_ingestion/data
 frontend
 secrets
-certbot
 *.log
 summary.json

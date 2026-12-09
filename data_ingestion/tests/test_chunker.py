@@ -46,3 +46,12 @@ def test_chunk_ids_are_stable_uuids():
     a, b = chunk_document(doc), chunk_document(doc)
     assert a[0]["id"] == b[0]["id"]
     assert len(a[0]["id"]) == 36
+
+
+def test_identical_text_in_different_passages_gets_distinct_ids():
+    text = "Section 1. Same text."
+    a = chunk_document({"text": text, "metadata": {"id": "passage-1"}})
+    b = chunk_document({"text": text, "metadata": {"id": "passage-2"}})
+    assert a[0]["id"] != b[0]["id"]
+    assert a[0]["metadata"]["id"] == "passage-1"
+    assert b[0]["metadata"]["id"] == "passage-2"

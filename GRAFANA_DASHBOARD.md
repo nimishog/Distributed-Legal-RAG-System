@@ -81,8 +81,8 @@ Password: admin
 4. **Run your k6 test** in another terminal:
    ```bash
    make load-test
-   # or against production:
-   k6 run -e BASE_URL=https://nimish-legal-rag.duckdns.org k6-load-test.js
+   # or against a deployed stack (GatewayUrl output):
+   k6 run -e BASE_URL=<GatewayUrl> k6-load-test.js
    ```
 
 5. **Take screenshots** while the test is running. The most useful panels for

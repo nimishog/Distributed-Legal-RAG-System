@@ -20,8 +20,8 @@ on:
         options: [openai, mock]
         default: openai
       gateway_reserved_concurrency:
-        description: Reserved gateway concurrency, 0 = none (500 for the 2,000 QPS test needs quota >= 600)
-        default: "0"
+        description: Reserved (and maximum) gateway concurrency. Empty = 10 for prod, none for loadtest; 0 = none (500 for the 2,000 QPS test needs quota >= 600)
+        default: ""
       answer_cache:
         description: Answer cache (use off for load tests)
         type: choice
@@ -41,13 +41,23 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # A workflow_run's `branches` filter matches only the head branch *name*,
+    # so a fork PR from a branch called "main" would also pass it. Deploy only
+    # after a push to this repository, never after a pull request.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       STAGE: ${{ github.event.inputs.stage || 'prod' }}
       LLM_MODE: ${{ github.event.inputs.llm_mode || 'openai' }}
-      GATEWAY_CONCURRENCY: ${{ github.event.inputs.gateway_reserved_concurrency || '0' }}
+      # Prod is public with no auth, so cap concurrent gateway instances (and
+      # with them OpenAI spend). Needs an account quota >= 110; on a smaller
+      # quota set the repository variable PROD_GATEWAY_CONCURRENCY to 0.
+      GATEWAY_CONCURRENCY: ${{ github.event.inputs.gateway_reserved_concurrency || ((github.event.inputs.stage || 'prod') == 'prod' && (vars.PROD_GATEWAY_CONCURRENCY || '10')) || '0' }}
       ANSWER_CACHE: ${{ github.event.inputs.answer_cache || 'on' }}
       IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:

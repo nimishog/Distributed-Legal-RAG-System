@@ -89,12 +89,17 @@ about 70 % of that to leave room for latency spikes. For example:
 | 400 | 0 or ≤ 300 | ~1,500 req/s |
 | 1,000 | 500 (`make deploy-loadtest`) | 2,000 req/s with headroom |
 
-**Reservations need headroom.** `GatewayReservedConcurrency` (default 0 =
-none) reserves capacity for the gateway and also caps it. AWS rejects a
-reservation that would leave the rest of the account under its unreserved
-minimum, so only set it once `limit − reservation ≥ 100`. That is why it
-defaults to 0, and why a deploy on a low-quota account then works without
-changes.
+**Reservations need headroom.** `GatewayReservedConcurrency` reserves
+capacity for the gateway and also caps it. AWS rejects a reservation that
+would leave the rest of the account under its unreserved minimum, so a
+reservation only works when `limit − reservation ≥ 100`.
+
+The prod deploy reserves **10** by default: the Function URL is public, and
+the cap bounds how many questions can reach OpenAI at once. That needs a
+quota of at least 110. On a smaller quota, set the repository variable
+`PROD_GATEWAY_CONCURRENCY` to `0` (no reservation; the account quota is then
+the only cap). The loadtest stack defaults to no reservation. Either way, also
+set a monthly hard limit on the OpenAI key.
 
 ## One-time setup
 
@@ -110,6 +115,8 @@ changes.
    # If token.actions.githubusercontent.com already exists in the account:
    #   add CreateOidcProvider=false
    ```
+   The deploy role can only be assumed by workflows running on `main`.
+   Re-run this command whenever `infra/bootstrap.yaml` changes.
 3. **Repository settings** (GitHub → Settings → Secrets and variables → Actions):
    * secret `AWS_DEPLOY_ROLE_ARN`: the `DeployRoleArn` output of the bootstrap stack
    * secret `BUDGET_EMAIL` (optional): address for the monthly budget alert
@@ -203,15 +210,13 @@ aws cloudformation delete-stack --stack-name legal-rag-prod
 aws s3 rm --recursive s3://<bucket> && aws s3 rb s3://<bucket>
 ```
 
-## Retiring the old EC2 deployment (one time, after cutover)
+## Retiring the old EC2 deployment (one time)
 
-Do these steps only after the Lambda stack serves traffic and Vercel points
-at it. They delete resources, so double-check the IDs.
+The EC2 files have been removed from the repository. If an instance from the
+old `deployment/aws_setup.sh` still exists, delete its resources by hand
+(double-check the IDs):
 
-1. Terminate the EC2 instance created by `deployment/aws_setup.sh`.
+1. Terminate the EC2 instance.
 2. Release any Elastic IP (it is billed even when detached).
 3. Delete leftover EBS volumes and snapshots.
 4. Delete the security group, route table, subnets, internet gateway and VPC.
-5. Remove the EC2-only files from the repository: `docker-compose.prod.yml`,
-   `nginx.conf`, `deploy.sh`, `deployment/aws_setup.sh`,
-   `deployment/certbot-renew.sh`.

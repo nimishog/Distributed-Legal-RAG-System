@@ -69,7 +69,10 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
               StringLike:
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:*
+                # Only workflows running on main (pushes, workflow_run and
+                # workflow_dispatch from main) may assume this role; other
+                # branches and pull requests may not.
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
       Policies:
         - PolicyName: legal-rag-deploy
           PolicyDocument:
