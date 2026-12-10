@@ -65,7 +65,13 @@ export function listChats() {
   if (!Array.isArray(chats)) return [];
   return chats
     .filter((c) => c && typeof c.id === 'string')
-    .map((c) => ({ id: c.id, title: cleanTitle(c.title) || 'New chat', createdAt: c.createdAt || 0, updatedAt: c.updatedAt || c.createdAt || 0 }))
+    .map((c) => ({
+      id: c.id,
+      title: cleanTitle(c.title) || 'New chat',
+      createdAt: c.createdAt || 0,
+      updatedAt: c.updatedAt || c.createdAt || 0,
+      pinned: Boolean(c.pinned),
+    }))
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 

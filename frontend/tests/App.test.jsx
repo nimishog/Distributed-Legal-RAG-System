@@ -173,7 +173,10 @@ describe('routing', () => {
     expect(screen.getByText('Ask a legal question')).toBeInTheDocument();
     // Not in the sidebar any more...
     expect(screen.queryByRole('link', { name: /About Juris Core/ })).not.toBeInTheDocument();
-    // ...but one click away, next to the connection status.
+    // ...but one click away, next to the connection status. (This test runs at
+    // phone width, where the sidebar starts closed and is hidden until opened.)
+    expect(screen.queryByRole('button', { name: 'Documentation and resources' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open sidebar' }));
     fireEvent.click(screen.getByRole('button', { name: 'Documentation and resources' }));
     expect(screen.getByRole('menuitem', { name: /About Juris Core/ })).toHaveAttribute(
       'href',

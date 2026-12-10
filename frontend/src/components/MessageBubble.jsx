@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { LogoMark } from './Brand';
-import { AlertIcon, CheckIcon, ChevronDownIcon, CopyIcon, RetryIcon, SearchIcon } from './icons';
+import { AlertIcon, ChevronDownIcon, RetryIcon, SearchIcon } from './icons';
+import CopyButton from './CopyButton';
 import RichText, { tidyPartial } from './RichText';
 import StatusIndicator from './StatusIndicator';
 import { useSmoothReveal } from '../lib/useSmoothReveal';
@@ -31,24 +32,6 @@ function MetaChips({ message }) {
         </span>
       ))}
     </div>
-  );
-}
-
-function CopyButton({ text }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard unavailable (insecure context): nothing to do.
-    }
-  };
-  return (
-    <button type="button" onClick={copy} className="icon-btn h-7 w-7" aria-label={copied ? 'Copied' : 'Copy answer'}>
-      {copied ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
-    </button>
   );
 }
 
@@ -185,7 +168,7 @@ function AssistantMessage({ message }) {
               <Sources citations={citations} expanded={expanded} setExpanded={setExpanded} />
             )}
             <div className="mt-3 flex items-center gap-2">
-              <CopyButton text={content} />
+              <CopyButton text={content} label="Copy answer" showLabel />
               <MetaChips message={message} />
             </div>
           </div>
@@ -235,10 +218,16 @@ function RetryButton({ message, onRetry, disabled }) {
 function MessageBubble({ message, onRetry, retryDisabled = false }) {
   if (message.role === 'user') {
     return (
-      <div className="flex justify-end animate-fade-in-up">
+      <div className="group flex flex-col items-end animate-fade-in-up">
         <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl rounded-br-lg bg-zinc-100 px-4 py-2.5 text-[0.95rem] leading-relaxed text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100">
           {message.content}
         </div>
+        {/* Appears on hover or keyboard focus; always shown on touch screens. */}
+        <CopyButton
+          text={message.content}
+          label="Copy question"
+          className="mt-1 opacity-0 focus:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+        />
       </div>
     );
   }

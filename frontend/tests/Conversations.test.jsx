@@ -294,3 +294,92 @@ describe('documentation menu', () => {
     expect(screen.queryByRole('menu', { name: 'Documentation and resources' })).not.toBeInTheDocument();
   });
 });
+
+describe('pinning', () => {
+  it('pins and unpins from the menu; pinned chats come first and stay pinned', async () => {
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(answering('Old answer.'))
+      .mockResolvedValueOnce(answering('New answer.'));
+    const { unmount } = render(<App />);
+    ask('Older chat?');
+    await waitFor(() => expect(chatLog().getByText('Old answer.')).toBeInTheDocument());
+    fireEvent.click(screen.getAllByRole('button', { name: 'New chat' })[0]);
+    ask('Newer chat?');
+    await waitFor(() => expect(chatLog().getByText('New answer.')).toBeInTheDocument());
+    expect(sidebar().getAllByTestId('conversation')[0]).toHaveTextContent('Newer chat?');
+
+    fireEvent.click(sidebar().getByRole('button', { name: 'Options for Older chat?' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
+
+    const pinnedSection = within(sidebar().getByRole('region', { name: 'Pinned' }));
+    expect(pinnedSection.getByText('Older chat?')).toBeInTheDocument();
+    expect(sidebar().getAllByTestId('conversation')[0]).toHaveTextContent('Older chat?');
+    expect(listChats().find((c) => c.title === 'Older chat?').pinned).toBe(true);
+
+    unmount();
+    render(<App />); // still pinned after a reload
+    expect(within(sidebar().getByRole('region', { name: 'Pinned' })).getByText('Older chat?')).toBeInTheDocument();
+
+    fireEvent.click(sidebar().getByRole('button', { name: 'Options for Older chat?' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    expect(sidebar().queryByRole('region', { name: 'Pinned' })).not.toBeInTheDocument();
+  });
+
+  it('pins the open chat from the header button', async () => {
+    global.fetch = vi.fn().mockResolvedValueOnce(answering('A.'));
+    render(<App />);
+    expect(screen.queryByRole('button', { name: 'Pin chat' })).not.toBeInTheDocument(); // nothing to pin yet
+    ask('Header pin?');
+    await waitFor(() => expect(chatLog().getByText('A.')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Pin chat' }));
+    expect(screen.getByRole('button', { name: 'Unpin chat' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(sidebar().getByRole('region', { name: 'Pinned' })).getByText('Header pin?')).toBeInTheDocument();
+  });
+});
+
+describe('copy buttons', () => {
+  it('copies the question and the answer', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    global.fetch = vi.fn().mockResolvedValueOnce(answering('Theft needs **intent**.'));
+    render(<App />);
+    ask('What is theft?');
+    await waitFor(() => expect(chatLog().getByText('intent')).toBeInTheDocument());
+
+    fireEvent.click(chatLog().getByRole('button', { name: 'Copy question' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('What is theft?'));
+    await waitFor(() => expect(chatLog().getByRole('button', { name: 'Copied' })).toBeInTheDocument());
+
+    fireEvent.click(chatLog().getByRole('button', { name: 'Copy answer' }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('Theft needs **intent**.'));
+  });
+
+  it('falls back when the Clipboard API is unavailable', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    document.execCommand = vi.fn().mockReturnValue(true);
+    const { copyText } = await import('../src/components/CopyButton');
+    expect(await copyText('hello')).toBe(true);
+    expect(document.execCommand).toHaveBeenCalledWith('copy');
+  });
+});
+
+describe('sidebar open and close', () => {
+  it('animates by width and is hidden from keyboard and screen readers when closed', () => {
+    render(<App />);
+    const aside = screen.getByLabelText('Sidebar');
+    expect(aside).toHaveAttribute('data-state', 'open');
+    expect(aside.className).toContain('transition-[transform,width]');
+    expect(aside).not.toHaveAttribute('inert');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close sidebar' }));
+    expect(aside).toHaveAttribute('data-state', 'closed');
+    expect(aside).toHaveAttribute('inert');
+    expect(aside).toHaveAttribute('aria-hidden', 'true');
+    expect(aside.className).toContain('md:w-0');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open sidebar' }));
+    expect(aside).toHaveAttribute('data-state', 'open');
+    expect(aside.className).toContain('md:w-72');
+  });
+});

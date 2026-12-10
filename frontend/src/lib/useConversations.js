@@ -303,6 +303,11 @@ export function useConversations(onReachedBackend) {
     return true;
   }, []);
 
+  // Pinned chats are listed first, in their own section.
+  const togglePin = useCallback((id) => {
+    setChats((prev) => prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c)));
+  }, []);
+
   const dismissError = useCallback(() => setError(null), []);
 
   const messages = useMemo(() => (activeId ? threads[activeId] || [] : []), [activeId, threads]);
@@ -323,6 +328,7 @@ export function useConversations(onReachedBackend) {
     selectChat,
     deleteChat,
     renameChat,
+    togglePin,
     dismissError,
     // Kept for components that still call it.
     clearChat: newChat,

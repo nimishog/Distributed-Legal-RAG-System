@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { MoreIcon, PencilIcon, TrashIcon } from './icons';
+import { MoreIcon, PencilIcon, PinIcon, TrashIcon } from './icons';
 import { groupByDate, MAX_TITLE_LENGTH } from '../lib/chatStore';
 import { useDismiss } from '../lib/useDismiss';
 
@@ -64,7 +64,7 @@ function ConfirmDelete({ chat, onConfirm, onCancel }) {
   );
 }
 
-function ChatMenu({ chat, onRename, onDelete, onClose }) {
+function ChatMenu({ chat, onPin, onRename, onDelete, onClose }) {
   const menu = useRef(null);
   useDismiss(menu, true, onClose);
   useEffect(() => menu.current?.querySelector('button')?.focus(), []);
@@ -77,6 +77,9 @@ function ChatMenu({ chat, onRename, onDelete, onClose }) {
       aria-label={`Options for ${chat.title}`}
       className="absolute right-1 top-full z-20 mt-1 w-36 origin-top-right rounded-lg border border-zinc-200 bg-white p-1 shadow-lg shadow-zinc-900/10 animate-pop-in dark:border-zinc-700 dark:bg-zinc-900 dark:shadow-black/40"
     >
+      <button type="button" role="menuitem" onClick={onPin} className={`${item} text-zinc-700 dark:text-zinc-200`}>
+        <PinIcon className="h-3.5 w-3.5" /> {chat.pinned ? 'Unpin' : 'Pin'}
+      </button>
       <button type="button" role="menuitem" onClick={onRename} className={`${item} text-zinc-700 dark:text-zinc-200`}>
         <PencilIcon className="h-3.5 w-3.5" /> Rename
       </button>
@@ -87,7 +90,7 @@ function ChatMenu({ chat, onRename, onDelete, onClose }) {
   );
 }
 
-function ConversationItem({ chat, active, busy, onSelect, onRename, onDelete }) {
+function ConversationItem({ chat, active, busy, onSelect, onPin, onRename, onDelete }) {
   // idle | menu | rename | confirm
   const [mode, setMode] = useState('idle');
   const close = useCallback(() => setMode('idle'), []);
@@ -128,6 +131,9 @@ function ConversationItem({ chat, active, busy, onSelect, onRename, onDelete }) 
         }`}
       >
         <span className="min-w-0 flex-1 truncate">{chat.title}</span>
+        {chat.pinned && !busy && (
+          <PinIcon className="h-3 w-3 shrink-0 text-zinc-400 transition-opacity group-hover:opacity-0 dark:text-zinc-500" aria-label="Pinned" role="img" />
+        )}
         {busy && (
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse" aria-label="Answering" role="img" />
         )}
@@ -148,14 +154,23 @@ function ConversationItem({ chat, active, busy, onSelect, onRename, onDelete }) 
         <MoreIcon className="h-4 w-4" />
       </button>
       {mode === 'menu' && (
-        <ChatMenu chat={chat} onRename={() => setMode('rename')} onDelete={() => setMode('confirm')} onClose={close} />
+        <ChatMenu
+          chat={chat}
+          onPin={() => {
+            onPin(chat.id);
+            close();
+          }}
+          onRename={() => setMode('rename')}
+          onDelete={() => setMode('confirm')}
+          onClose={close}
+        />
       )}
     </li>
   );
 }
 
-/** Saved conversations, grouped by when they were last used. */
-function ConversationList({ chats, activeId, busyId, onSelect, onRename, onDelete }) {
+/** Saved conversations: pinned ones first, the rest grouped by when they were last used. */
+function ConversationList({ chats, activeId, busyId, onSelect, onPin, onRename, onDelete }) {
   if (!chats.length) {
     return (
       <p className="px-3 py-6 text-center text-xs leading-relaxed text-zinc-400 dark:text-zinc-500">
@@ -163,7 +178,12 @@ function ConversationList({ chats, activeId, busyId, onSelect, onRename, onDelet
       </p>
     );
   }
-  return groupByDate(chats).map((group) => (
+  const pinned = chats.filter((c) => c.pinned);
+  const groups = [
+    ...(pinned.length ? [{ label: 'Pinned', chats: pinned }] : []),
+    ...groupByDate(chats.filter((c) => !c.pinned)),
+  ];
+  return groups.map((group) => (
     <section key={group.label} className="mb-4" aria-label={group.label}>
       <h2 className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
         {group.label}
@@ -176,6 +196,7 @@ function ConversationList({ chats, activeId, busyId, onSelect, onRename, onDelet
             active={chat.id === activeId}
             busy={chat.id === busyId}
             onSelect={onSelect}
+            onPin={onPin}
             onRename={onRename}
             onDelete={onDelete}
           />
