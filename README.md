@@ -108,15 +108,20 @@ own CPU threads and reports the highest request rate that meets every
 steady-state threshold. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 Measured on a Ryzen 7 7840HS, with the stack on 6 cores and the mock LLM
-(retrieval only, `/api/search`):
+(retrieval only, `/api/search`), steps of 250 / 500 / 1,000 req/s:
 
-| Query embeddings | Sustained | Steady p95 | recall@5 / recall@10 |
-|---|---|---|---|
-| CPU (ONNX) | 500 req/s (≈ 2,500 users) | 38 ms | 0.34 / 0.42 |
-| GPU (RTX 4060 Laptop) | 1,000 req/s (≈ 5,000 users) | 164 ms | 0.35 / 0.42 |
+| Query embeddings | Model (commit, date) | Sustained | Steady p95 | recall@5 / recall@10 |
+|---|---|---|---|---|
+| CPU (ONNX) | arctic-embed-s (`510118c`, 2026-12-10) | 250 req/s (≈ 1,250 users) | 37 ms | 0.42 / 0.48 |
+| GPU (RTX 4060 Laptop) | arctic-embed-s (`510118c`, 2026-12-10) | 500 req/s (≈ 2,500 users) | 19 ms | 0.42 / 0.48 |
+| _Before:_ CPU (ONNX) | all-MiniLM-L6-v2 (`657dcf3`, 2026-12-09) | 500 req/s (≈ 2,500 users) | 38 ms | 0.34 / 0.42 |
+| _Before:_ GPU (RTX 4060 Laptop) | all-MiniLM-L6-v2 (`657dcf3`, 2026-12-09) | 1,000 req/s (≈ 5,000 users) | 164 ms | 0.35 / 0.42 |
 
+Between the two runs the highest passing step halved on both CPU and GPU,
+while recall@5 rose from 0.34 to 0.42. The runs also differ in code (router
+changes in `510118c`), so the drop is not attributed to the model alone.
 The 2,000 req/s target is not met locally: the stack's CPU threads saturate
-first.
+first. Details: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### Serverless parity check (local)
 

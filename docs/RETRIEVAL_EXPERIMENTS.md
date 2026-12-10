@@ -112,8 +112,24 @@ with the new model's queries. Rebuild the corpus (`make ingest` locally, a new
 
 **Cost:** arctic-s has 12 layers to MiniLM-L6's 6, so query embedding costs
 roughly twice the compute; measured 13 ms median (24 ms p95) per question on 4
-CPU threads. Capacity figures in [BENCHMARKS.md](BENCHMARKS.md) were measured
-with MiniLM and need re-running.
+CPU threads.
+
+Re-measured capacity on the local benchmark stack (2026-12-10, `510118c`,
+`/api/search`, mock LLM, 12 stack threads; details in
+[BENCHMARKS.md](BENCHMARKS.md)):
+
+| Query embeddings | Model | Sustained | Steady p95 / p99 | recall@5 |
+|---|---|---|---|---|
+| CPU (ONNX) | all-MiniLM-L6-v2 (before, `657dcf3`) | 500 req/s | 38 / 58 ms | 0.34 |
+| CPU (ONNX) | arctic-embed-s + titles | 250 req/s | 37 / 43 ms | 0.42 |
+| GPU (RTX 4060 Laptop) | all-MiniLM-L6-v2 (before, `657dcf3`) | 1,000 req/s | 164 / 217 ms | 0.35 |
+| GPU (RTX 4060 Laptop) | arctic-embed-s + titles | 500 req/s | 19 / 25 ms | 0.42 |
+
+The highest passing step halved on both CPU and GPU. With steps of 250 /
+500 / 1,000 req/s, the new limits lie between 250 and 500 (CPU) and between
+500 and 1,000 (GPU). The failing steps saturated the 12 stack threads.
+The two runs also differ in code (`657dcf3` → `510118c`), so the drop is not
+attributed to the model alone.
 
 ## What was not tried
 

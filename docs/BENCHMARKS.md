@@ -91,8 +91,8 @@ make bench-down                                      # stop (GPU stack: make ben
     `MAX_VUS` (3,000). The stack is then the limit.
 
   To tell them apart, check the CPU use of the k6 threads in Grafana or
-  node_exporter. In the runs below, k6's threads were only 24–33 % busy, so
-  the stack was the limit.
+  node_exporter. In the failing steps below, k6's threads were only 14–33 % busy,
+  so the stack was the limit.
 - **Ramp p95** is reported separately. It captures scale-up behaviour; on
   this local stack there are no cold starts once the warm-up has run.
 - `environment.json` records the CPU, GPU, embedding device, CPU split and
@@ -100,11 +100,52 @@ make bench-down                                      # stop (GPU stack: make ben
 
 ## Results
 
+### Current: snowflake-arctic-embed-s with title-prefixed chunks (2026-12-10, `510118c`)
+
+Measured on 2026-12-10 with `/api/search` (embedding plus sharded search, no LLM), full corpus (8,940 chunks, 17,880 rows with RF = 2), answer cache off, default steps with `BENCH_STOP_ON_FAIL=1` (each run stops after its first failing step).
+
+**Environment:** cpu: AMD Ryzen 7 7840HS w/ Radeon 780M Graphics, threads: 16, memory_gb: 30.1, gpu: NVIDIA GeForce RTX 4060 Laptop GPU, kernel: 7.0.0-48-generic (native Linux), stack_cpus: 0-11, k6_cpus: 12-15, git_commit: 510118c, embedding batching on. Mock LLM. Unlike the 2026-12-09 run, cAdvisor and the frontend were not running.
+
+#### Capacity: CPU vs GPU query embeddings
+
+- **CPU (ONNX, micro-batched):** sustained **250 req/s** (≈ 1,250 users at 1 query / 5 s), steady p95 37 ms, p99 43 ms, errors 0.00%.
+- **GPU (CUDA, RTX 4060 Laptop, micro-batched):** sustained **500 req/s** (≈ 2,500 users at 1 query / 5 s), steady p95 19 ms, p99 25 ms, errors 0.00%.
+
+| Target req/s | CPU achieved | CPU p95 / p99 ms | CPU errors | CPU | GPU achieved | GPU p95 / p99 ms | GPU errors | GPU |
+|---|---|---|---|---|---|---|---|---|
+| 250 | 250.0 | 37 / 43 | 0.00% | PASS | 250.0 | 10 / 11 | 0.00% | PASS |
+| 500 | 463.5 | 7472 / 7752 | 40.07% | FAIL (8,069 dropped) | 500.0 | 19 / 25 | 0.00% | PASS |
+| 1,000 | not run | | | | 957.4 | 3493 / 3725 | 0.00% | FAIL (7,861 dropped) |
+| 1,500 / 2,000 | not run | | | | not run | | | |
+
+Every CPU error at 500 req/s was a throttled response: the gateway counted only `server_busy` errors (requests that waited out the 5 s queue timeout).
+
+What the numbers show:
+- Compared with the MiniLM run below, the highest passing step halved: CPU 500 → 250 req/s, GPU 1,000 → 500 req/s. The steps are coarse, so the true limits lie between 250 and 500 req/s (CPU) and between 500 and 1,000 req/s (GPU). Refine with `BENCH_STEPS`.
+- The two runs differ in model and in code (`657dcf3` → `510118c`, which includes router changes, notably a shared upstream thread pool), so the drop is not attributed to the model alone. The evidence points at CPU: arctic-s has twice MiniLM's layers, and the failing steps saturated the stack's threads.
+- CPU, 500 req/s steady phase: threads 0-11 were 11.7 of 12 cores busy (node_exporter), k6's threads 12-15 only 14 % busy, router search p95 234 ms. The 12 stack threads were the limit.
+- GPU, 1,000 req/s steady phase: threads 0-11 were 11.6 of 12 cores busy, k6's threads 26 % busy, GPU utilisation 24.5 % mean (max 47 %, `bench-results/gpu-arctic-s/gpu-util.csv`; steady window taken from the k6 summary's end time, ±a few seconds). The GPU is not the limit; the CPU threads shared by gateway, router, shard nodes and pgvector are.
+- Below capacity, arctic-s latency stayed low (steady p95 37 ms on CPU at 250 req/s, 19 ms on GPU at 500 req/s).
+- **The 2,000 req/s (10,000-user) target is not met on this machine.**
+
+#### Retrieval quality (same stacks, measured before each load test)
+
+| Run | recall@1 | recall@3 | recall@5 | recall@10 | MRR@10 | Not in top 30 chunks | Eval p50 / p95 latency |
+|---|---|---|---|---|---|---|---|
+| CPU | 0.23 | 0.36 | 0.42 | 0.48 | 0.311 | 41/100 | 36 / 60 ms |
+| GPU | 0.23 | 0.36 | 0.42 | 0.48 | 0.311 | 41/100 | 11 / 117 ms |
+
+CPU and GPU give identical recall, matching the offline numbers in [RETRIEVAL_EXPERIMENTS.md](RETRIEVAL_EXPERIMENTS.md).
+
+Raw outputs: `bench-results/cpu-arctic-s/` and `bench-results/gpu-arctic-s/` (per-step k6 summaries, `results.md`, `environment.json`), `eval/results/retrieval-20261210T003524Z.json` (CPU) and `eval/results/retrieval-20261210T010000Z.json` (GPU).
+
+### Before: all-MiniLM-L6-v2 (2026-12-09, `657dcf3`)
+
 Measured on 2026-12-09 with `/api/search` (embedding plus sharded search, no LLM), full corpus (8,940 chunks, RF = 2), answer cache off.
 
 **Environment:** cpu: AMD Ryzen 7 7840HS w/ Radeon 780M Graphics, threads: 16, memory_gb: 30.1, gpu: NVIDIA GeForce RTX 4060 Laptop GPU, kernel: 7.0.0-48-generic, stack_cpus: 0-11, k6_cpus: 12-15, git_commit: 657dcf3. The stack ran on threads 0-11 (6 physical cores) and k6 on whole cores 6-7. Mock LLM. cAdvisor and the frontend were left running, unpinned.
 
-### Capacity: CPU vs GPU query embeddings
+#### Capacity: CPU vs GPU query embeddings
 
 - **CPU (ONNX, micro-batched):** sustained **500 req/s** (≈ 2,500 users at 1 query / 5 s), steady p95 38 ms, p99 58 ms, errors 0.00%.
 - **GPU (CUDA, RTX 4060 Laptop, micro-batched):** sustained **1,000 req/s** (≈ 5,000 users at 1 query / 5 s), steady p95 164 ms, p99 217 ms, errors 0.00%.
@@ -126,29 +167,29 @@ What the numbers show:
 - In the failing steps, dropped iterations mean k6 reached its 3,000-VU cap because requests were queueing for seconds. The stack set the limit, not the load generator.
 - **The 2,000 req/s (10,000-user) target is not met on this machine.**
 
-### Retrieval quality (100 legal-rag-bench questions, passage level)
+#### Retrieval quality (100 legal-rag-bench questions, passage level)
 
 | Run | recall@1 | recall@3 | recall@5 | recall@10 | MRR@10 | Not in top 30 chunks | Eval p95 latency |
 |---|---|---|---|---|---|---|---|
 | CPU | 0.14 | 0.24 | 0.34 | 0.42 | 0.216 | 48/100 | 33 ms |
 | GPU | 0.14 | 0.24 | 0.35 | 0.42 | 0.216 | 48/100 | 12 ms |
 
-The two runs differ by one question at recall@5, because CPU and CUDA embeddings differ slightly numerically. Retrieval quality is low: all-MiniLM-L6-v2 is a small general-purpose model, and 48 of 100 relevant passages are not in the top 30 chunks. The default model has since changed to snowflake-arctic-embed-s with title-prefixed chunks (recall@5 0.42 offline; see [RETRIEVAL_EXPERIMENTS.md](RETRIEVAL_EXPERIMENTS.md)). These capacity and latency figures were measured with MiniLM and should be re-run.
+The two runs differ by one question at recall@5, because CPU and CUDA embeddings differ slightly numerically. Retrieval quality is low: all-MiniLM-L6-v2 is a small general-purpose model, and 48 of 100 relevant passages are not in the top 30 chunks. The default model has since changed to snowflake-arctic-embed-s; its re-measured numbers are above.
 
-Raw outputs: `bench-results/cpu/` and `bench-results/gpu/` (per-step k6 summaries, `results.md`, `environment.json`, `grafana-links.md`), and `eval/results/`.
+Raw outputs for this run: `bench-results/cpu/` and `bench-results/gpu/` (per-step k6 summaries, `results.md`, `environment.json`, `grafana-links.md`), and `eval/results/`.
 
 ## Writing it up
 
 State exactly what was measured. With the results above:
 
-> Sustained **1,000 req/s** (≈ 5,000 concurrent users at one query per 5 s)
-> retrieval throughput with p95 **164 ms** and 0 % errors on 6 cores
+> Sustained **500 req/s** (≈ 2,500 concurrent users at one query per 5 s)
+> retrieval throughput with p95 **19 ms** and 0 % errors on 6 cores
 > (12 threads) of a Ryzen 7 7840HS with GPU query embeddings (RTX 4060
 > Laptop), fanning each query out to 3 replicated C++ shards (pgvector).
-> Recall@5 = **0.35** on legal-rag-bench.
+> Recall@5 = **0.42** on legal-rag-bench.
 
-> GPU micro-batched embeddings raised sustained throughput from 500 to
-> 1,000 req/s.
+> GPU micro-batched embeddings raised sustained throughput from 250 to
+> 500 req/s.
 
 For a new run, replace the numbers and keep the same structure. Don't present
 these figures as LLM answers per second: the load test uses the mock LLM.
