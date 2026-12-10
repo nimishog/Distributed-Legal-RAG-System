@@ -25,7 +25,8 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 -- ==========================================
 
 -- Connection limits (restart required)
--- Raised from default 100 to 300 to accommodate DB_POOL_SIZE=256 per shard.
+-- Raised from default 100 to 300: headroom over the shard node's DB_POOL_SIZE
+-- (16 in docker-compose.local.yml) plus its health connection and tools.
 ALTER SYSTEM SET max_connections = 300;
 ALTER SYSTEM SET superuser_reserved_connections = 10;
 
@@ -74,7 +75,7 @@ CREATE TABLE IF NOT EXISTS legal_chunks (
 );
 
 -- Comments for documentation
-COMMENT ON TABLE legal_chunks IS 'Legal document chunks with 384-dim embeddings (all-MiniLM-L6-v2)';
+COMMENT ON TABLE legal_chunks IS 'Legal document chunks with 384-dim embeddings (snowflake-arctic-embed-s, see rag_common/embedding.py)';
 COMMENT ON COLUMN legal_chunks.id IS 'Unique chunk identifier';
 COMMENT ON COLUMN legal_chunks.text IS 'Original text content';
 COMMENT ON COLUMN legal_chunks.embedding IS '384-dimensional vector embedding';

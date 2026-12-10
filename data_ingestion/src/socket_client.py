@@ -62,6 +62,29 @@ def read_frame(sock: socket.socket) -> str:
     return _recv_exact(sock, length).decode('utf-8')
 
 
+# Router error codes that can succeed on retry: overload, or a shard that is
+# briefly down. Anything else (INVALID_ARG, ...) fails the same way again.
+TRANSIENT_ROUTER_CODES = {"TOO_MANY_REQUESTS", "UPSTREAM_FAILED"}
+
+
+class RouterError(Exception):
+    """The router rejected the request; retrying will not help."""
+
+    def __init__(self, response: dict):
+        self.code = str(response.get("code", "UNKNOWN"))
+        super().__init__(f"Router error: {response}")
+
+
+def check_response(result: dict) -> dict:
+    """Return an ok response; raise ConnectionError (retried) for transient
+    router errors and RouterError (not retried) for permanent ones."""
+    if result.get("status") == "ok":
+        return result
+    if result.get("code") in TRANSIENT_ROUTER_CODES:
+        raise ConnectionError(f"Router error (transient): {result}")
+    raise RouterError(result)
+
+
 @retry_with_backoff(
     max_retries=RETRY_MAX_ATTEMPTS,
     base_delay=RETRY_BASE_DELAY,
@@ -79,10 +102,7 @@ def send_request(payload: dict) -> dict:
         if not send_frame(sock, json.dumps(payload)):
             raise ConnectionError("Failed to send")
         response = read_frame(sock)
-        result = json.loads(response)
-        if result.get("status") != "ok":
-            raise ConnectionError(f"Router error: {result}")
-        return result
+        return check_response(json.loads(response))
 
 
 def insert_batch(chunks: List[Dict[str, Any]]) -> bool:

@@ -149,6 +149,11 @@ ERROR:        {"status":"error","code":"INVALID_ARG|UPSTREAM_FAILED|INTERNAL","m
 ```
 
 How the router handles each operation:
+- **health:** reports the shards as the router's background checks last saw
+  them: `healthy` is true while at least one shard is up, `partial` when any
+  is down, with a per-shard `shards` list. The gateway's `/health` uses it,
+  so it turns unhealthy when no shard can serve searches. (Same fields as the
+  router Lambda.)
 - **search:** queries every healthy shard, dedupes by id (keeping the highest
   score) and returns the top-k. `partial` is true only when passages may be
   missing: at least as many shards failed (or are unhealthy) as the

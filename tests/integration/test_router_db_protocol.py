@@ -162,6 +162,11 @@ class TestRouterDBProtocol:
         response = router_client.send_request({"op": "health"})
         assert response.get("status") == "ok"
         assert response.get("healthy") is True
+        # Reflects the shards, not just that the router process is up.
+        shards = response.get("shards")
+        assert len(shards) == 3
+        assert all(s["healthy"] for s in shards)
+        assert response.get("partial") is False
 
     def test_database_health_check(self, db_clients):
         for client in db_clients:

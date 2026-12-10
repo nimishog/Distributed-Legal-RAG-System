@@ -1,5 +1,5 @@
 # Runtime dependencies for the ingestion pipeline.
-# Embeddings use fastembed's ONNX MiniLM via rag_common.embedding (no torch).
+# Embeddings use fastembed's ONNX snowflake-arctic-embed-s via rag_common.embedding (no torch).
 fastembed==0.4.2
 numpy>=1.26,<3
 tqdm==4.66.4

@@ -95,7 +95,7 @@ class LLMClient:
 
     def _load_embedding_model(self):
         if self._embedding_model is None:
-            # ONNX MiniLM shared with the ingestion pipeline, so query and
+            # ONNX embedding model shared with the ingestion pipeline, so query and
             # corpus vectors come from the identical model and runtime.
             from rag_common.embedding import Embedder
 

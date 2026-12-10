@@ -254,6 +254,20 @@ class TestLLMErrorHandling:
 
 
     @pytest.mark.asyncio
+    async def test_runtime_error_outside_llm_is_internal(self, async_client, mock_router_client, mock_llm_client):
+        # A RuntimeError from the search path is not an LLM outage.
+        mock_router_client.search.side_effect = RuntimeError("unexpected bug")
+
+        response = await async_client.post(
+            "/api/ask",
+            json={"question": "Test question", "top_k": 5},
+        )
+
+        assert response.status_code == 500
+        assert "LLM" not in response.json()["detail"]
+        mock_llm_client.generate_answer.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_llm_rate_limit_error(self, async_client, mock_router_client, mock_llm_client):
         from unittest.mock import MagicMock
         from openai import RateLimitError

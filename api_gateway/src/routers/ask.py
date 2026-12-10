@@ -92,6 +92,19 @@ async def _embed(llm_client: LLMClient, question: str):
         raise EmbeddingError(str(e)) from e
 
 
+class LLMError(Exception):
+    """Answer generation failed in the LLM client (e.g. no OpenAI client)."""
+
+
+async def _generate(llm_client: LLMClient, question: str, search_results):
+    # Only a RuntimeError raised by answer generation is an LLM failure. The
+    # same exception type from anywhere else is an internal error (500).
+    try:
+        return await llm_client.generate_answer(question=question, search_results=search_results)
+    except RuntimeError as e:
+        raise LLMError(str(e)) from e
+
+
 def _embedding_error(e: EmbeddingError) -> HTTPException:
     DEPENDENCY_ERRORS.labels(dependency="embedding", operation="embed", error_type="embedding_error").inc()
     logger.error(f"Embedding error: {e}")
@@ -174,10 +187,7 @@ async def ask_question(
         with start_span("llm_generate") as span:
             if await request.is_disconnected():
                 raise HTTPException(status_code=499, detail="Client disconnected")
-            llm_response = await llm_client.generate_answer(
-                question=ask_request.question,
-                search_results=outcome.results,
-            )
+            llm_response = await _generate(llm_client, ask_request.question, outcome.results)
             if span:
                 span.set_attribute("llm.latency_ms", llm_response.latency_ms)
                 span.set_attribute("llm.prompt_tokens", llm_response.prompt_tokens)
@@ -253,7 +263,7 @@ async def ask_question(
         logger.error(f"OpenAI API error: {e}")
         raise _error(503, "LLM service unavailable", "llm_error")
 
-    except RuntimeError as e:
+    except LLMError as e:
         DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="runtime_error").inc()
         logger.error(f"LLM error: {e}")
         raise _error(503, "LLM service unavailable", "llm_error")

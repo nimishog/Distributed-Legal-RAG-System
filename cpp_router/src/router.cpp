@@ -89,13 +89,23 @@ bool is_valid_uuid(const std::string& id) {
     return true;
 }
 
+size_t env_pool_size_per_node() {
+    const char* pool_size_env = std::getenv("ROUTER_POOL_SIZE");
+    const size_t size = pool_size_env ? std::stoul(pool_size_env) : DEFAULT_POOL_SIZE;
+    return std::max<size_t>(size, 1);
+}
+
 }  // namespace
 
 Router::Router(int port, const std::vector<Node>& nodes, int http_port, size_t worker_threads, size_t max_request_queue)
     : port_(port), http_port_(http_port > 0 ? http_port : port + 1), server_fd_(-1), http_server_fd_(-1), running_(false),
+      pool_size_per_node_(env_pool_size_per_node()),
+      // One thread per upstream connection. The queue absorbs bursts: every
+      // client handler waits on its own tasks, so a queued task only waits
+      // for a connection it would otherwise have waited for anyway.
+      upstream_pool_(pool_size_per_node_ * std::max<size_t>(nodes.size(), 1),
+                     std::max<size_t>(max_request_queue, 1) * std::max<size_t>(nodes.size(), 1) * REPLICATION_FACTOR),
       worker_pool_(worker_threads, max_request_queue) {
-    const char* pool_size_env = std::getenv("ROUTER_POOL_SIZE");
-    pool_size_per_node_ = pool_size_env ? std::stoul(pool_size_env) : DEFAULT_POOL_SIZE;
     const char* idle_env = std::getenv("ROUTER_CLIENT_IDLE_TIMEOUT");
     if (idle_env) client_idle_timeout_ = std::chrono::seconds(std::stol(idle_env));
     for (const auto& node : nodes) {
@@ -431,11 +441,18 @@ UpstreamConnection* Router::acquire_connection(const Node& node) {
             auto& pool = connection_pools_[node.id];
             auto now = std::chrono::steady_clock::now();
 
-            // Clean up idle/invalid connections first.
+            // Clean up idle/invalid connections first. Close the socket before
+            // dropping the slot: UpstreamConnection does not own its fd, so
+            // erasing alone would leak it (half-closed once the shard's own
+            // idle timeout fires).
             auto it = pool.begin();
             while (it != pool.end()) {
                 if (!(*it)->in_use &&
                     (now - (*it)->last_used > idle_timeout_ || !(*it)->valid || (*it)->fd == -1)) {
+                    if ((*it)->fd != -1) {
+                        ::close((*it)->fd);
+                        (*it)->fd = -1;
+                    }
                     it = pool.erase(it);
                 } else {
                     ++it;
@@ -705,7 +722,7 @@ void Router::handle_client(int client_fd) {
 
         try {
             if (op == "health") {
-                response = R"({"status":"ok","healthy":true})";
+                handle_health(response);
                 write_frame(client_fd, response);
                 shutdown(client_fd, SHUT_WR);
                 handled = true;
@@ -750,6 +767,53 @@ void Router::handle_client(int client_fd) {
     close(client_fd);
 }
 
+std::vector<bool> Router::run_parallel(const std::vector<std::function<bool()>>& tasks) {
+    std::vector<std::future<bool>> futures;
+    futures.reserve(tasks.size());
+    for (const auto& task : tasks) {
+        auto promise = std::make_shared<std::promise<bool>>();
+        futures.push_back(promise->get_future());
+        const bool queued = upstream_pool_.enqueue([promise, &task]() {
+            bool ok = false;
+            try { ok = task(); } catch (...) { ok = false; }
+            promise->set_value(ok);
+        });
+        if (!queued) {
+            LOG_WARN("Upstream pool queue full; treating shard call as failed");
+            promise->set_value(false);
+        }
+    }
+    // Wait for every task, even after a failure: they reference the
+    // caller's stack (tasks, request and response buffers).
+    std::vector<bool> results(tasks.size(), false);
+    for (size_t i = 0; i < futures.size(); ++i) {
+        results[i] = futures[i].get();
+    }
+    return results;
+}
+
+bool Router::handle_health(std::string& response) {
+    // Report the shards as the background health checks last saw them, so a
+    // client probing the binary port (the API gateway's /health) sees the
+    // router as unhealthy when it cannot serve searches. Same fields as the
+    // router Lambda's health response.
+    const auto nodes = hash_ring_.get_all_nodes();
+    json shards = json::array();
+    size_t healthy = 0;
+    for (const auto& node : nodes) {
+        healthy += node.healthy ? 1 : 0;
+        shards.push_back({{"id", node.id}, {"healthy", node.healthy}});
+    }
+    const bool ok = healthy > 0;
+    response = json{{"status", ok ? "ok" : "error"},
+                    {"healthy", ok},
+                    {"partial", healthy < nodes.size()},
+                    {"service", "router"},
+                    {"shards", shards}}
+                   .dump();
+    return true;
+}
+
 bool Router::handle_search(const json& req, const std::string& raw_request, std::string& response) {
     size_t top_k = req.value("top_k", 10);
 
@@ -760,22 +824,16 @@ bool Router::handle_search(const json& req, const std::string& raw_request, std:
     }
 
     std::vector<std::string> raw_responses(nodes.size());
-    std::vector<std::future<bool>> futures;
-    futures.reserve(nodes.size());
+    std::vector<std::function<bool()>> tasks;
+    tasks.reserve(nodes.size());
     for (size_t i = 0; i < nodes.size(); ++i) {
-        futures.push_back(std::async(std::launch::async, [this, &nodes, &raw_request, &raw_responses, i]() {
-            try {
-                return send_to_node(nodes[i], raw_request, raw_responses[i]);
-            } catch (...) {
-                return false;
-            }
-        }));
+        tasks.push_back([this, &nodes, &raw_request, &raw_responses, i]() {
+            return send_to_node(nodes[i], raw_request, raw_responses[i]);
+        });
     }
-
-    for (size_t i = 0; i < futures.size(); ++i) {
-        bool ok = false;
-        try { ok = futures[i].get(); } catch (...) { ok = false; }
-        if (!ok) raw_responses[i].clear();
+    const auto ok = run_parallel(tasks);
+    for (size_t i = 0; i < ok.size(); ++i) {
+        if (!ok[i]) raw_responses[i].clear();
     }
 
     // Unhealthy nodes were not queried but still hold part of the corpus, so
@@ -855,24 +913,19 @@ bool Router::handle_write(const json& req, const std::string& raw_request, std::
         }
     }
 
-    std::vector<std::future<bool>> futures;
-    futures.reserve(jobs.size());
+    std::vector<std::function<bool()>> tasks;
+    tasks.reserve(jobs.size());
     for (auto& job : jobs) {
-        futures.push_back(std::async(std::launch::async, [this, &job]() {
-            try {
-                return send_to_node(job.group->targets[job.target_index], job.request, job.response);
-            } catch (...) {
-                return false;
-            }
-        }));
+        tasks.push_back([this, &job]() {
+            return send_to_node(job.group->targets[job.target_index], job.request, job.response);
+        });
     }
+    const auto sent = run_parallel(tasks);
 
     // Count, per group, how many replicas acknowledged with status "ok".
     std::map<const Group*, size_t> acked;
     for (size_t i = 0; i < jobs.size(); ++i) {
-        bool ok = false;
-        try { ok = futures[i].get(); } catch (...) { ok = false; }
-        if (!ok) continue;
+        if (!sent[i]) continue;
         try {
             if (json::parse(jobs[i].response).value("status", "") == "ok") {
                 acked[jobs[i].group]++;

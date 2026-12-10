@@ -88,6 +88,11 @@ private:
     bool ensure_connected(UpstreamConnection* conn, const Node& node);
     bool send_to_node(const Node& node, const std::string& request, std::string& response);
 
+    // Run every task on upstream_pool_ and wait for all of them. A task that
+    // cannot be queued (pool queue full) counts as failed.
+    std::vector<bool> run_parallel(const std::vector<std::function<bool()>>& tasks);
+
+    bool handle_health(std::string& response);
     bool handle_search(const nlohmann::json& req, const std::string& raw_request, std::string& response);
     bool handle_write(const nlohmann::json& req, const std::string& raw_request, std::string& response);
     bool handle_delete(const std::string& raw_request, std::string& response);
@@ -110,6 +115,12 @@ private:
     std::unordered_map<std::string, ResolvedEndpoint> dns_cache_;
     const std::chrono::seconds dns_ttl_{300};  // 5 minutes
 
+    // Fixed threads for shard calls (scatter-gather), instead of starting a
+    // thread per shard per request. Sized to the total upstream connections:
+    // more threads than connections would only wait in acquire_connection().
+    // Declared before worker_pool_ so it is destroyed after it: client
+    // handlers running on worker_pool_ submit work here until they finish.
+    ThreadPool upstream_pool_;
     ThreadPool worker_pool_;
 
     std::thread health_thread_;
