@@ -1,8 +1,10 @@
 import time
+import json
 import logging
 import asyncio
-from typing import Optional
+from typing import AsyncIterator, Optional
 from fastapi import APIRouter, HTTPException, Request, Depends
+from fastapi.responses import StreamingResponse
 from prometheus_client import Histogram, Counter, Gauge
 from openai import OpenAIError, RateLimitError
 
@@ -72,6 +74,12 @@ DEPENDENCY_ERRORS = Counter(
     ["dependency", "operation", "error_type"],
 )
 
+FOLLOW_UPS = Counter(
+    "api_gateway_follow_up_total",
+    "Follow-up questions, by how the search query was obtained",
+    ["method"],  # rewritten | fallback
+)
+
 CACHE_RESULTS = Counter(
     "api_gateway_answer_cache_total",
     "Answer cache lookups",
@@ -93,14 +101,14 @@ async def _embed(llm_client: LLMClient, question: str):
 
 
 class LLMError(Exception):
-    """Answer generation failed in the LLM client (e.g. no OpenAI client)."""
+    """Answer generation failed in the LLM client (e.g. no API client configured)."""
 
 
-async def _generate(llm_client: LLMClient, question: str, search_results):
+async def _generate(llm_client: LLMClient, question: str, search_results, history=None):
     # Only a RuntimeError raised by answer generation is an LLM failure. The
     # same exception type from anywhere else is an internal error (500).
     try:
-        return await llm_client.generate_answer(question=question, search_results=search_results)
+        return await llm_client.generate_answer(question=question, search_results=search_results, history=history)
     except RuntimeError as e:
         raise LLMError(str(e)) from e
 
@@ -151,12 +159,15 @@ async def ask_question(
         raise _error(400, "Question cannot be empty", "bad_request")
 
     # 1. Answer cache: repeated questions cost no embedding, search or LLM.
-    cache_key = answer_cache.key(ask_request.question, ask_request.top_k)
-    cached = await answer_cache.get(cache_key)
-    if cached is not None:
-        CACHE_RESULTS.labels(result="hit").inc()
-        return _from_cache(cached, ask_request, start_time)
-    CACHE_RESULTS.labels(result="miss").inc()
+    #    Follow-ups are never cached: their meaning depends on the conversation.
+    history = ask_request.history
+    cache_key = None if history else answer_cache.key(ask_request.question, ask_request.top_k)
+    if cache_key:
+        cached = await answer_cache.get(cache_key)
+        if cached is not None:
+            CACHE_RESULTS.labels(result="hit").inc()
+            return _from_cache(cached, ask_request, start_time)
+        CACHE_RESULTS.labels(result="miss").inc()
 
     # 2. Bounded concurrency with fail-fast: under overload a quick 503 keeps
     #    the service responsive instead of queueing requests into timeouts.
@@ -169,10 +180,14 @@ async def ask_question(
         if await request.is_disconnected():
             raise HTTPException(status_code=499, detail="Client disconnected")
 
+        search_query, how = await llm_client.condense_question(history, ask_request.question)
+        if history:
+            FOLLOW_UPS.labels(method=how).inc()
+
         with start_span("embed_query") as span:
             add_span_attributes({"question.length": len(ask_request.question)})
             embed_start = time.perf_counter()
-            query_embedding = await _embed(llm_client, ask_request.question)
+            query_embedding = await _embed(llm_client, search_query)
             if span:
                 span.set_attribute("embed.latency_ms", (time.perf_counter() - embed_start) * 1000)
 
@@ -187,7 +202,7 @@ async def ask_question(
         with start_span("llm_generate") as span:
             if await request.is_disconnected():
                 raise HTTPException(status_code=499, detail="Client disconnected")
-            llm_response = await _generate(llm_client, ask_request.question, outcome.results)
+            llm_response = await _generate(llm_client, ask_request.question, outcome.results, history)
             if span:
                 span.set_attribute("llm.latency_ms", llm_response.latency_ms)
                 span.set_attribute("llm.prompt_tokens", llm_response.prompt_tokens)
@@ -205,7 +220,7 @@ async def ask_question(
 
         # 3. Cache complete answers only: a partial search may have missed
         #    relevant passages, so it must not be served to later askers.
-        if not outcome.partial:
+        if cache_key and not outcome.partial:
             await answer_cache.put(cache_key, {
                 "answer": llm_response.answer,
                 "citations": [c.model_dump(mode="json") for c in llm_response.citations],
@@ -223,57 +238,60 @@ async def ask_question(
             partial=outcome.partial,
             search_results_count=len(outcome.results),
             cached=False,
+            standalone_question=search_query if how == "rewritten" else None,
         )
 
     except HTTPException:
         raise
 
-    except EmbeddingError as e:
-        raise _embedding_error(e)
+    except Exception as e:
+        raise _ask_failure(e)
 
-    except CircuitBreakerOpenError as e:
+    finally:
+        semaphore.release()
+
+
+def _ask_failure(e: Exception) -> HTTPException:
+    """Map a failure while answering a question to an HTTP error (and metrics).
+
+    Shared by /ask and /ask/stream. The order matters: the router raises the
+    built-in TimeoutError/ConnectionError, the LLM SDK its own error types.
+    Must be called from inside an `except` block (logs the traceback).
+    """
+    if isinstance(e, EmbeddingError):
+        return _embedding_error(e)
+    if isinstance(e, CircuitBreakerOpenError):
         logger.error(f"Circuit breaker open for {e.component}.{e.operation}")
         dependency = "router" if e.component == "router" else "llm"
         DEPENDENCY_ERRORS.labels(dependency=dependency, operation=e.operation, error_type="circuit_open").inc()
         what = "Search" if dependency == "router" else "LLM"
-        raise _error(503, f"{what} service temporarily unavailable (circuit open)", "circuit_open", retry_after=5)
-
-    except RouterError as e:
+        return _error(503, f"{what} service temporarily unavailable (circuit open)", "circuit_open", retry_after=5)
+    if isinstance(e, RouterError):
         DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type=e.code).inc()
         logger.error(f"Router error: {e}")
-        raise _error(502, "Search service returned an error", "router_error")
-
-    except TimeoutError as e:
+        return _error(502, "Search service returned an error", "router_error")
+    if isinstance(e, TimeoutError):
         DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type="timeout").inc()
         logger.error(f"Timeout: {e}")
-        raise _error(504, "Search service timed out", "timeout")
-
-    except ConnectionError as e:
+        return _error(504, "Search service timed out", "timeout")
+    if isinstance(e, ConnectionError):
         DEPENDENCY_ERRORS.labels(dependency="router", operation="search", error_type="connection_error").inc()
         logger.error(f"Router connection error: {e}")
-        raise _error(503, "Search service unavailable", "connection_error", retry_after=1)
-
-    except RateLimitError as e:
+        return _error(503, "Search service unavailable", "connection_error", retry_after=1)
+    if isinstance(e, RateLimitError):
         DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="rate_limited").inc()
-        logger.error(f"OpenAI rate limit: {e}")
-        raise _error(503, "LLM service unavailable (rate limited)", "llm_rate_limited", retry_after=5)
-
-    except OpenAIError as e:
-        DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="openai_error").inc()
-        logger.error(f"OpenAI API error: {e}")
-        raise _error(503, "LLM service unavailable", "llm_error")
-
-    except LLMError as e:
+        logger.error(f"LLM provider rate limit: {e}")
+        return _error(503, "LLM service unavailable (rate limited)", "llm_rate_limited", retry_after=5)
+    if isinstance(e, OpenAIError):
+        DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="llm_api_error").inc()
+        logger.error(f"LLM API error: {e}")
+        return _error(503, "LLM service unavailable", "llm_error")
+    if isinstance(e, LLMError):
         DEPENDENCY_ERRORS.labels(dependency="llm", operation="generate", error_type="runtime_error").inc()
         logger.error(f"LLM error: {e}")
-        raise _error(503, "LLM service unavailable", "llm_error")
-
-    except Exception as e:
-        logger.exception(f"Internal error: {e}")
-        raise _error(500, "Internal server error", "internal_error")
-
-    finally:
-        semaphore.release()
+        return _error(503, "LLM service unavailable", "llm_error")
+    logger.exception(f"Internal error: {e}")
+    return _error(500, "Internal server error", "internal_error")
 
 
 def _search_backend_error(e: Exception) -> HTTPException:
@@ -342,4 +360,157 @@ async def search(
         embed_latency_ms=embed_latency,
         search_latency_ms=search_latency,
         total_latency_ms=total_latency,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Streaming answers (Server-Sent Events)
+# ---------------------------------------------------------------------------
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'), default=str)}\n\n"
+
+
+def _sse_error(exc: HTTPException) -> str:
+    retry_after = (exc.headers or {}).get("Retry-After")
+    return _sse("error", {
+        "status": exc.status_code,
+        "detail": exc.detail,
+        "retry_after": int(retry_after) if retry_after else None,
+    })
+
+
+@router.post("/ask/stream")
+async def ask_stream(
+    request: Request,
+    ask_request: AskRequest,
+    router_client=Depends(get_router_client),
+    llm_client: LLMClient = Depends(get_llm_client),
+    semaphore: asyncio.Semaphore = Depends(get_semaphore),
+    answer_cache: AnswerCache = Depends(get_answer_cache),
+):
+    """Answer a question as a stream of Server-Sent Events.
+
+    Same pipeline, limits and error mapping as /ask, but the client sees real
+    progress and the answer as it is generated:
+
+      status   {"stage": "understanding" | "searching" | "reading" | "writing", ...}
+               ("understanding" has follow_up; "searching" has the rewritten
+               standalone query for a follow-up, else null)
+      sources  {"citations": [...]}   every retrieved passage, numbered as in the prompt
+      delta    {"text": "..."}        the next piece of the answer
+      done     {...AskResponse...}    final answer, the passages it cited, latencies
+      error    {"status", "detail", "retry_after"}   instead of done, on failure
+
+    A cached answer is sent as a single `done`. Errors after the stream has
+    started arrive as an `error` event (the HTTP status is already 200).
+    """
+    settings = get_settings()
+    if not ask_request.question.strip():
+        raise _error(400, "Question cannot be empty", "bad_request")
+
+    history = ask_request.history
+
+    async def events() -> AsyncIterator[str]:
+        start_time = time.perf_counter()
+        # Follow-ups are never cached: their meaning depends on the conversation.
+        cache_key = None if history else answer_cache.key(ask_request.question, ask_request.top_k)
+        if cache_key:
+            cached = await answer_cache.get(cache_key)
+            if cached is not None:
+                CACHE_RESULTS.labels(result="hit").inc()
+                yield _sse("done", _from_cache(cached, ask_request, start_time).model_dump(mode="json"))
+                return
+            CACHE_RESULTS.labels(result="miss").inc()
+
+        # Acquired inside the generator, so a client that disconnects before
+        # the stream starts never holds (or leaks) a slot.
+        try:
+            await asyncio.wait_for(semaphore.acquire(), timeout=settings.queue_timeout_seconds)
+        except asyncio.TimeoutError:
+            yield _sse_error(_error(503, "Server busy, please retry", "server_busy", retry_after=1))
+            return
+
+        answer_stream = None
+        try:
+            yield _sse("status", {"stage": "understanding", "follow_up": bool(history)})
+            search_query, how = await llm_client.condense_question(history, ask_request.question)
+            if history:
+                FOLLOW_UPS.labels(method=how).inc()
+            query_embedding = await _embed(llm_client, search_query)
+
+            yield _sse("status", {"stage": "searching", "query": search_query if how == "rewritten" else None})
+            search_start = time.perf_counter()
+            outcome = await router_client.search(embedding=query_embedding, top_k=ask_request.top_k)
+            search_latency = (time.perf_counter() - search_start) * 1000
+
+            yield _sse("status", {"stage": "reading", "passages": len(outcome.results), "partial": outcome.partial})
+            yield _sse("sources", {"citations": [
+                Citation(index=i, source_id=r.id, text=r.text[:500] + ("..." if len(r.text) > 500 else ""),
+                         score=r.score, metadata=r.metadata).model_dump(mode="json")
+                for i, r in enumerate(outcome.results, 1)
+            ]})
+
+            yield _sse("status", {"stage": "writing"})
+            answer_stream = llm_client.stream_answer(ask_request.question, outcome.results, history=history)
+            llm_response = None
+            try:
+                async for kind, value in answer_stream:
+                    if kind == "delta":
+                        yield _sse("delta", {"text": value})
+                    else:
+                        llm_response = value
+            except RuntimeError as e:
+                # Same meaning as in /ask: a RuntimeError from generation is an LLM failure.
+                raise LLMError(str(e)) from e
+
+            total_latency = (time.perf_counter() - start_time) * 1000
+            REQUEST_RATE.labels(method="POST", endpoint="/ask/stream", status="200").inc()
+            REQUEST_DURATION.labels(method="POST", endpoint="/ask/stream").observe(total_latency / 1000)
+            LLM_LATENCY.observe(llm_response.latency_ms / 1000)
+            PROMPT_TOKENS.inc(llm_response.prompt_tokens)
+            COMPLETION_TOKENS.inc(llm_response.completion_tokens)
+            DEPENDENCY_LATENCY.labels(dependency="router", operation="search").observe(search_latency / 1000)
+            DEPENDENCY_LATENCY.labels(dependency="llm", operation="generate").observe(llm_response.latency_ms / 1000)
+
+            if cache_key and not outcome.partial:
+                await answer_cache.put(cache_key, {
+                    "answer": llm_response.answer,
+                    "citations": [c.model_dump(mode="json") for c in llm_response.citations],
+                    "model": settings.openai_model,
+                    "search_results_count": len(outcome.results),
+                })
+
+            yield _sse("done", AskResponse(
+                answer=llm_response.answer,
+                citations=llm_response.citations if ask_request.include_citations else [],
+                search_latency_ms=search_latency,
+                llm_latency_ms=llm_response.latency_ms,
+                total_latency_ms=total_latency,
+                model=settings.openai_model,
+                partial=outcome.partial,
+                search_results_count=len(outcome.results),
+                cached=False,
+                standalone_question=search_query if how == "rewritten" else None,
+            ).model_dump(mode="json"))
+
+        except asyncio.CancelledError:
+            raise  # client went away: just clean up
+        except HTTPException as e:
+            yield _sse_error(e)
+        except Exception as e:
+            yield _sse_error(_ask_failure(e))
+        finally:
+            if answer_stream is not None:
+                await answer_stream.aclose()
+            semaphore.release()
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            # Stop proxies (nginx and similar) from buffering the stream.
+            "X-Accel-Buffering": "no",
+        },
     )

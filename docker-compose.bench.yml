@@ -8,7 +8,7 @@
 #   scripts/bench-local.sh, so the generator does not steal CPU from the system
 #   it measures.
 # - Mock LLM, answer cache off: measures embedding + sharded search, not
-#   OpenAI and not cache hits.
+#   the LLM and not cache hits.
 # - Connections never exceed threads at any hop (each C++ server dedicates
 #   one thread per open connection):
 #     api 10 workers x ROUTER_POOL_SIZE 24 = 240  <  router ROUTER_WORKER_THREADS 320

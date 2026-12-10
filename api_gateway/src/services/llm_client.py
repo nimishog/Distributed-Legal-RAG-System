@@ -1,6 +1,7 @@
+import re
 import time
 import logging
-from typing import List, Optional
+from typing import AsyncIterator, List, Optional, Tuple, Union
 from dataclasses import dataclass
 
 from openai import AsyncOpenAI, APIConnectionError, APITimeoutError, InternalServerError
@@ -8,8 +9,8 @@ import asyncio
 
 from ..config import get_settings
 from .embedding_batcher import EmbeddingBatcher
-from ..schemas.models import Citation, SearchResult
-from ..utils.retry import async_retry_with_backoff, get_circuit_breaker
+from ..schemas.models import ChatTurn, Citation, SearchResult
+from ..utils.retry import CircuitState, async_retry_with_backoff, get_circuit_breaker
 
 logger = logging.getLogger(__name__)
 
@@ -23,19 +24,224 @@ class LLMResponse:
     latency_ms: float
 
 
-RAG_PROMPT_TEMPLATE = """You are a legal research assistant. Answer ONLY using the provided context.
-If the context does not contain enough information to answer the question, respond with:
-"Insufficient context to answer this question."
+INSUFFICIENT_CONTEXT = "Insufficient context to answer this question."
 
-Context:
+# Part of the answer-cache key: bump it whenever the prompt or the context
+# format changes, so answers produced by an older prompt are not served.
+PROMPT_VERSION = "2"
+
+# The passages are listed in rank order, each with its section title and no
+# score: similarity scores are not confidences, and showing them invites the
+# model to over- or under-trust a passage for the wrong reason.
+#
+# Follow-ups may ask for explanations or examples (see CONVERSATION_BLOCK):
+# under the strict rules alone, "give an example" was refused, because the
+# Charge Book states the law but contains no worked examples. The permission
+# is given only in follow-ups: added to these general rules it made the model
+# refuse first questions it answered before (benchmark Q4: 3/3 answered ->
+# 3/3 refused), so a first question's prompt is unchanged.
+RAG_PROMPT_TEMPLATE = """Answer the question using ONLY the numbered passages below. Do not use outside knowledge.
+
+Rules:
+- Support every legal statement with the number of the passage it comes from, in square brackets, e.g. [2]. Cite several passages as [1][3]. Only cite numbers that appear below.
+- If the question describes a set of facts, identify the relevant offence, defence or jury direction and its elements from the passages, then apply each element to the facts.
+- If the passages do not contain enough information to answer, reply exactly: "{insufficient}"
+- Be concise: short paragraphs or a list.
+
+{conversation}Passages:
 {context}
 
 Question: {question}
 
-Answer with citations [1], [2]..."""
+Answer:"""
+
+# Inserted only for follow-ups, so a first question's prompt is unchanged.
+CONVERSATION_BLOCK = """Conversation so far. Use it only to understand what the question refers to. Earlier answers are not sources, and their citation numbers do not apply to the passages below:
+{history}
+
+If the question asks you to explain, simplify or give an example of something from the conversation, do so: an example may use invented facts, labelled "Hypothetical example", but every legal rule in it must come from the passages below and be cited.
+
+"""
+
+# How much of the conversation is used: enough for follow-ups, small enough
+# to keep prompts (and the free-tier token budget) modest.
+MAX_HISTORY_TURNS = 4
+HISTORY_ANSWER_CHARS = 1200
+
+
+def history_text(history: Optional[List[ChatTurn]]) -> str:
+    """The recent conversation as plain "User:/Assistant:" lines.
+
+    Citation markers are removed from earlier answers: they pointed at that
+    turn's passages, and would be confused with this turn's numbering.
+    """
+    lines = []
+    for turn in (history or [])[-MAX_HISTORY_TURNS:]:
+        answer = re.sub(r"[ \t]+", " ", _CITATION_GROUP.sub("", turn.answer)).strip()
+        if len(answer) > HISTORY_ANSWER_CHARS:
+            answer = answer[:HISTORY_ANSWER_CHARS].rsplit(" ", 1)[0] + " …"
+        lines.append(f"User: {turn.question.strip()}\nAssistant: {answer}")
+    return "\n\n".join(lines)
+
+
+def build_prompt(question: str, results: List[SearchResult], history: Optional[List[ChatTurn]] = None) -> str:
+    conversation = CONVERSATION_BLOCK.format(history=history_text(history)) if history else ""
+    return RAG_PROMPT_TEMPLATE.format(
+        conversation=conversation,
+        context=build_context(results),
+        question=question,
+        insufficient=INSUFFICIENT_CONTEXT,
+    )
+
+
+# Follow-ups are rewritten into a standalone question before searching:
+# "what about the second element?" retrieves nothing useful on its own.
+CONDENSE_TEMPLATE = """Rewrite the follow-up question so it can be understood without the conversation. Keep the user's meaning, and add what it refers to: the offence, defence, jury direction, element or facts being discussed. If it is already self-contained, return it unchanged. Reply with the rewritten question only.
+
+Conversation:
+{history}
+
+Follow-up question: {question}
+
+Standalone question:"""
+
+CONDENSE_TIMEOUT_SECONDS = 8.0
+CONDENSE_MAX_TOKENS = 120
+
+
+def fallback_search_query(history: List[ChatTurn], question: str) -> str:
+    """Used when the rewrite is unavailable: the previous question gives the
+    embedding the topic, the follow-up says what is being asked about it."""
+    return f"{history[-1].question.strip()}\n{question.strip()}"
+
+
+def clean_condensed(text: str) -> str:
+    """First line of a rewritten question, without labels or quotes."""
+    text = strip_reasoning(text or "").strip()
+    text = text.splitlines()[0].strip() if text else ""
+    text = re.sub(r"^(standalone question|question)\s*:\s*", "", text, flags=re.IGNORECASE)
+    return text.strip().strip('"“”').strip()
+
+
+def build_context(results: List[SearchResult]) -> str:
+    """Number the passages [1]..[n] in rank order, each under its section title.
+
+    The title (e.g. "7.5.1 Theft") tells the model which offence or direction a
+    passage belongs to; the dataset name ("legal-rag-bench") told it nothing.
+    """
+    if not results:
+        return "(no passages found)"
+    parts = []
+    for i, result in enumerate(results, 1):
+        meta = result.metadata or {}
+        label = meta.get("title") or meta.get("section") or ""
+        if meta.get("page") not in (None, "", "N/A"):
+            label = f"{label} (p. {meta['page']})".strip()
+        header = f"[{i}] {label}".rstrip()
+        parts.append(f"{header}\n{result.text}")
+    return "\n\n".join(parts)
+
+
+_CITATION_GROUP = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+
+
+def cited_indices(answer: str) -> set:
+    """Passage numbers cited in an answer: [2], [1][3] and [1, 3] all count."""
+    found = set()
+    for group in _CITATION_GROUP.findall(answer):
+        found.update(int(n) for n in re.split(r"\s*,\s*", group))
+    return found
+
+
+SYSTEM_PROMPT = "You are a legal research assistant."
+
+
+def build_messages(model: str, prompt: str) -> List[dict]:
+    """Chat messages for one RAG answer.
+
+    Gemma models have not accepted a separate system message on the Gemini
+    API, so for them the system line is folded into the user turn. The RAG
+    prompt already carries the real instructions; nothing is lost.
+    """
+    if model.lower().startswith("gemma"):
+        return [{"role": "user", "content": f"{SYSTEM_PROMPT}\n\n{prompt}"}]
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": prompt},
+    ]
+
+
+def provider_extra_body(model: str, base_url: str) -> Optional[dict]:
+    """Provider-specific request fields, or None.
+
+    Gemma 4 on the Gemini API thinks by default and returns its reasoning in
+    the answer text as a <thought> block, which also used up the whole token
+    budget before the answer started (tested 2026-12-10). thinking_level
+    "minimal" turns that off; thinking_budget and reasoning_effort are
+    rejected for Gemma ("not supported for this model").
+    """
+    if model.lower().startswith("gemma") and "generativelanguage.googleapis.com" in (base_url or ""):
+        return {"extra_body": {"google": {"thinking_config": {"thinking_level": "minimal"}}}}
+    return None
+
+
+_THOUGHT_BLOCK = re.compile(r"<thought>.*?(</thought>|$)", re.DOTALL | re.IGNORECASE)
+
+
+_THOUGHT_OPEN = "<thought>"
+
+
+def visible_stream_text(raw: str) -> str:
+    """The part of a partially streamed answer that is safe to show.
+
+    Reasoning blocks are removed (an open one hides everything after it until
+    it closes), and a trailing fragment that could be the start of a
+    "<thought>" tag is held back until the next chunk shows what it is. The
+    result only ever grows as more text arrives.
+    """
+    text = _THOUGHT_BLOCK.sub("", raw).lstrip()
+    tail = text[-(len(_THOUGHT_OPEN) - 1):].lower()
+    for k in range(len(tail), 0, -1):
+        if _THOUGHT_OPEN.startswith(tail[-k:]):
+            return text[:-k]
+    return text
+
+
+def strip_reasoning(text: str) -> str:
+    """Remove model reasoning (<thought>...</thought>) from an answer.
+
+    A safety net in case a provider returns thinking inline anyway; an
+    unterminated block (cut off by the token limit) is removed to the end.
+    """
+    return _THOUGHT_BLOCK.sub("", text).strip()
 
 
 _llm_circuit_breaker = get_circuit_breaker("llm", "generate")
+
+_LLM_RETRY = dict(
+    # One retry: the request holds a concurrency slot while it waits.
+    max_retries=1,
+    base_delay=0.5,
+    max_delay=2.0,
+    exponential_base=2.0,
+    jitter=True,
+    retryable_exceptions=(
+        APIConnectionError,
+        APITimeoutError,
+        InternalServerError,
+        ConnectionError,
+        TimeoutError,
+    ),
+    circuit_breaker=_llm_circuit_breaker,
+    component="llm",
+    operation="generate",
+)
+
+MOCK_ANSWER = "Mock answer based on retrieved legal context [1]."
+
+# What stream_answer yields: ("delta", text) while the answer streams, then
+# exactly one ("done", LLMResponse).
+StreamEvent = Tuple[str, Union[str, "LLMResponse"]]
 
 
 class LLMClient:
@@ -60,7 +266,7 @@ class LLMClient:
             resp = ssm.get_parameter(Name=self.settings.openai_api_key_ssm_param, WithDecryption=True)
             return resp["Parameter"]["Value"].strip()
         except Exception as e:
-            logger.error(f"Could not read OpenAI key from SSM: {e}")
+            logger.error(f"Could not read the LLM API key from SSM: {e}")
             return ""
 
     async def initialize(self):
@@ -74,12 +280,15 @@ class LLMClient:
             key = self._resolve_api_key()
             placeholder = (not key) or key.startswith("sk-your-") or "your-openai" in key
             if placeholder:
-                logger.warning("OPENAI_API_KEY missing or placeholder; LLM client will not work")
+                logger.warning("OPENAI_API_KEY (the LLM provider's key) missing or placeholder; LLM client will not work")
                 self.client = None
                 self.llm_ready = False
             else:
                 self.client = AsyncOpenAI(
                     api_key=key,
+                    # None = OpenAI; otherwise any OpenAI-compatible endpoint
+                    # (e.g. the Gemini API's, for Gemma 4).
+                    base_url=self.settings.llm_base_url or None,
                     timeout=self.settings.openai_timeout,
                     # Retries are handled by async_retry_with_backoff below;
                     # stacking SDK retries on top multiplies worst-case latency.
@@ -145,31 +354,11 @@ class LLMClient:
         model = self._embedding_model
         return getattr(model, "device", self.settings.embedding_device) if model is not None else "not loaded"
 
-    def _build_context(self, results: List[SearchResult]) -> str:
-        if not results:
-            return "No relevant documents found."
-
-        context_parts = []
-        for i, result in enumerate(results, 1):
-            source = result.metadata.get("source", "unknown")
-            page = result.metadata.get("page", "N/A")
-            section = result.metadata.get("section", "")
-            meta_parts = [f"Source: {source}"]
-            if page != "N/A":
-                meta_parts.append(f"Page: {page}")
-            if section:
-                meta_parts.append(f"Section: {section}")
-            meta_str = " | ".join(meta_parts)
-
-            context_parts.append(
-                f"[{i}] ({meta_str}, relevance: {result.score:.3f})\n{result.text}"
-            )
-        return "\n\n".join(context_parts)
-
     def _extract_citations(self, results: List[SearchResult], answer: str) -> List[Citation]:
         citations = []
+        cited = cited_indices(answer)
         for i, result in enumerate(results):
-            if f"[{i + 1}]" in answer:
+            if i + 1 in cited:
                 citations.append(
                     Citation(
                         index=i + 1,
@@ -181,80 +370,191 @@ class LLMClient:
                 )
         return citations
 
-    @async_retry_with_backoff(
-        # One retry: the request holds a concurrency slot while it waits.
-        max_retries=1,
-        base_delay=0.5,
-        max_delay=2.0,
-        exponential_base=2.0,
-        jitter=True,
-        retryable_exceptions=(
-            APIConnectionError,
-            APITimeoutError,
-            InternalServerError,
-            ConnectionError,
-            TimeoutError,
-        ),
-        circuit_breaker=_llm_circuit_breaker,
-        component="llm",
-        operation="generate",
-    )
+    def _mock_response(self, search_results: List[SearchResult]) -> "LLMResponse":
+        # Deterministic answer for load testing; no LLM call.
+        if search_results:
+            answer = MOCK_ANSWER
+            citations = self._extract_citations(search_results, answer)
+        else:
+            answer = INSUFFICIENT_CONTEXT
+            citations = []
+        return LLMResponse(answer=answer, citations=citations, prompt_tokens=0, completion_tokens=0, latency_ms=0.0)
+
+    async def condense_question(self, history: Optional[List[ChatTurn]], question: str) -> Tuple[str, str]:
+        """The question to search with, and how it was obtained.
+
+        No history: the question itself ("none"). Otherwise the model rewrites
+        the follow-up as a standalone question ("rewritten"). If that is not
+        possible (mock mode, provider overloaded, circuit open, odd reply), the
+        previous question plus the follow-up is used ("fallback"): a follow-up
+        never fails just because the rewrite did.
+        """
+        if not history:
+            return question, "none"
+        fallback = fallback_search_query(history, question)
+        if self.llm_mode == "mock" or not self.client:
+            return fallback, "fallback"
+        if _llm_circuit_breaker.get_state() == CircuitState.OPEN:
+            return fallback, "fallback"
+
+        model = self.settings.openai_model
+        prompt = CONDENSE_TEMPLATE.format(history=history_text(history), question=question.strip())
+        request = dict(
+            model=model,
+            messages=build_messages(model, prompt),
+            max_tokens=CONDENSE_MAX_TOKENS,
+            temperature=0.0,
+            # Short timeout and no retry: on failure the fallback is used
+            # instead, so the answer is not delayed by a slow rewrite.
+            timeout=CONDENSE_TIMEOUT_SECONDS,
+        )
+        extra_body = provider_extra_body(model, self.settings.llm_base_url)
+        if extra_body:
+            request["extra_body"] = extra_body
+        try:
+            response = await self.client.chat.completions.create(**request)
+            rewritten = clean_condensed(response.choices[0].message.content or "")
+        except Exception as e:
+            logger.warning(f"Follow-up rewrite failed ({model}), using fallback query: {e}")
+            return fallback, "fallback"
+        if not rewritten or len(rewritten) > 1000:
+            return fallback, "fallback"
+        return rewritten, "rewritten"
+
+    def _request(
+        self,
+        question: str,
+        search_results: List[SearchResult],
+        stream: bool = False,
+        history: Optional[List[ChatTurn]] = None,
+    ) -> dict:
+        model = self.settings.openai_model
+        request = dict(
+            model=model,
+            messages=build_messages(model, build_prompt(question, search_results, history)),
+            max_tokens=self.settings.openai_max_tokens,
+            temperature=self.settings.openai_temperature,
+        )
+        extra_body = provider_extra_body(model, self.settings.llm_base_url)
+        if extra_body:
+            request["extra_body"] = extra_body
+        if stream:
+            request["stream"] = True
+            request["stream_options"] = {"include_usage": True}
+        return request
+
+    @async_retry_with_backoff(**_LLM_RETRY)
+    async def _open_stream(self, request: dict):
+        # Only opening the stream is retried: once text has been sent to the
+        # client, a retry would repeat it.
+        try:
+            return await self.client.chat.completions.create(**request)
+        except Exception as e:
+            logger.error(f"LLM API error ({request['model']}): {e}")
+            raise
+
+    async def stream_answer(
+        self,
+        question: str,
+        search_results: List[SearchResult],
+        history: Optional[List[ChatTurn]] = None,
+    ) -> AsyncIterator[StreamEvent]:
+        """Stream an answer: ("delta", text) chunks, then ("done", LLMResponse).
+
+        The deltas concatenate to the final answer (up to surrounding
+        whitespace); reasoning text is never streamed.
+        """
+        if self.llm_mode == "mock":
+            response = self._mock_response(search_results)
+            # Word by word, so the streaming UI can be exercised without a key.
+            words = response.answer.split(" ")
+            for i, word in enumerate(words):
+                yield ("delta", word if i == 0 else " " + word)
+                await asyncio.sleep(0.04)
+            yield ("done", response)
+            return
+
+        if not self.client:
+            raise RuntimeError("LLM client not initialized. Check OPENAI_API_KEY (and LLM_BASE_URL for non-OpenAI providers).")
+
+        request = self._request(question, search_results, stream=True, history=history)
+        start_time = time.perf_counter()
+        stream = await self._open_stream(request)
+        raw, shown, finish_reason = "", "", None
+        prompt_tokens = completion_tokens = 0
+        try:
+            async for chunk in stream:
+                if getattr(chunk, "usage", None):
+                    prompt_tokens = chunk.usage.prompt_tokens or 0
+                    completion_tokens = chunk.usage.completion_tokens or 0
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                finish_reason = choice.finish_reason or finish_reason
+                raw += choice.delta.content or ""
+                visible = visible_stream_text(raw)
+                if len(visible) > len(shown) and visible.startswith(shown):
+                    yield ("delta", visible[len(shown):])
+                    shown = visible
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:  # already closed or broken: nothing to release
+                    pass
+
+        answer = strip_reasoning(raw)
+        if raw and not answer:
+            raise RuntimeError(
+                f"{request['model']} returned only reasoning text (finish_reason={finish_reason}); "
+                "raise OPENAI_MAX_TOKENS or disable thinking"
+            )
+        yield (
+            "done",
+            LLMResponse(
+                answer=answer,
+                citations=self._extract_citations(search_results, answer),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                latency_ms=(time.perf_counter() - start_time) * 1000,
+            ),
+        )
+
+    @async_retry_with_backoff(**_LLM_RETRY)
     async def generate_answer(
         self,
         question: str,
         search_results: List[SearchResult],
+        history: Optional[List[ChatTurn]] = None,
     ) -> LLMResponse:
         if self.llm_mode == "mock":
-            # Deterministic answer for load testing; no OpenAI call.
-            if search_results:
-                answer = "Mock answer based on retrieved legal context [1]."
-                citations = self._extract_citations(search_results, answer)
-                if not citations:
-                    citations = [
-                        Citation(
-                            index=1,
-                            source_id=search_results[0].id,
-                            text=search_results[0].text[:500],
-                            score=search_results[0].score,
-                            metadata=search_results[0].metadata,
-                        )
-                    ]
-            else:
-                answer = "Insufficient context to answer this question."
-                citations = []
-            return LLMResponse(
-                answer=answer,
-                citations=citations,
-                prompt_tokens=0,
-                completion_tokens=0,
-                latency_ms=0.0,
-            )
+            return self._mock_response(search_results)
 
         if not self.client:
-            raise RuntimeError("OpenAI client not initialized. Check OPENAI_API_KEY.")
+            raise RuntimeError("LLM client not initialized. Check OPENAI_API_KEY (and LLM_BASE_URL for non-OpenAI providers).")
 
-        context = self._build_context(search_results)
-        prompt = RAG_PROMPT_TEMPLATE.format(context=context, question=question)
-
+        request = self._request(question, search_results, history=history)
+        model = request["model"]
         start_time = time.perf_counter()
 
         try:
-            response = await self.client.chat.completions.create(
-                model=self.settings.openai_model,
-                messages=[
-                    {"role": "system", "content": "You are a legal research assistant."},
-                    {"role": "user", "content": prompt},
-                ],
-                max_tokens=self.settings.openai_max_tokens,
-                temperature=self.settings.openai_temperature,
-            )
+            response = await self.client.chat.completions.create(**request)
         except Exception as e:
-            logger.error(f"OpenAI API error: {e}")
+            logger.error(f"LLM API error ({model}): {e}")
             raise
 
         latency_ms = (time.perf_counter() - start_time) * 1000
 
-        answer = response.choices[0].message.content or ""
+        raw = response.choices[0].message.content or ""
+        answer = strip_reasoning(raw)
+        if raw and not answer:
+            # Only reasoning came back (it hit the token limit before the
+            # answer): report a failure rather than an empty answer.
+            raise RuntimeError(
+                f"{model} returned only reasoning text (finish_reason="
+                f"{response.choices[0].finish_reason}); raise OPENAI_MAX_TOKENS or disable thinking"
+            )
         prompt_tokens = response.usage.prompt_tokens if response.usage else 0
         completion_tokens = response.usage.completion_tokens if response.usage else 0
 

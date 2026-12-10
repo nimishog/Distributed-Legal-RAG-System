@@ -79,3 +79,13 @@ async def test_dynamo_failures_degrade_to_miss():
     await cache.put("k", {"answer": 1})  # must not raise
     fresh = AnswerCache(table_name="t", dynamodb_client=dynamo)
     assert await fresh.get("k") is None  # must not raise
+
+
+def test_cache_namespace_includes_the_prompt_version(monkeypatch):
+    import src.dependencies as deps
+    from src.services.llm_client import PROMPT_VERSION
+
+    monkeypatch.setattr(deps, "_answer_cache", None)
+    cache = deps.get_answer_cache()
+    assert cache.namespace.endswith(f"|prompt{PROMPT_VERSION}")
+    monkeypatch.setattr(deps, "_answer_cache", None)

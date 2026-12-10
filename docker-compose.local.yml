@@ -213,6 +213,12 @@ services:
       - ROUTER_PORT=8080
       - SEARCH_BACKEND=tcp
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      # Answer model. Empty LLM_BASE_URL = OpenAI; set it (and the model and
+      # key) to use another OpenAI-compatible provider, e.g. Gemma 4 on the
+      # Gemini API. See .env.example.
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      - OPENAI_TIMEOUT=${OPENAI_TIMEOUT:-20}
       - UVICORN_WORKERS=6
       # Aggregate /metrics across all uvicorn workers (prometheus_client
       # multiprocess mode); the directory is a tmpfs, emptied at start.

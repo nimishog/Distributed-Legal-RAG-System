@@ -38,7 +38,7 @@ sudo sysctl -w net.core.somaxconn=4096 net.ipv4.ip_local_port_range="1024 65535"
 ## Run
 
 ```bash
-cp .env.example .env              # mock LLM by default: no OpenAI cost
+cp .env.example .env              # mock LLM by default: no LLM API cost
 make bench-up                     # CPU embeddings   (GPU: make bench-up GPU=1)
 make bench-ingest                 # full corpus, once per fresh volume
 make eval                         # recall@k / MRR -> eval/results/

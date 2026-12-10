@@ -33,7 +33,7 @@ React SPA (Vercel) ──HTTPS──▶ Lambda Function URL (CORS, reserved-conc
                        ├─ parallel Invoke ─▶ shard-1 Lambda (C++)  ├ s3://…/corpus/<version>/
                        └─ parallel Invoke ─▶ shard-2 Lambda (C++)  ┘ (RF = 2)
                        merge: dedupe by id, top-k, `partial` if ≥ RF shards failed
-    OpenAI gpt-4o-mini (or LLM_MODE=mock)
+    OpenAI gpt-4o-mini, or Gemma 4 via the Gemini API (or LLM_MODE=mock)
 ```
 
 ### Local (docker-compose)
@@ -53,7 +53,7 @@ Prometheus :9090 · Grafana :3000 · exporters
 | Router | C++17 | Consistent hashing, scatter-gather search, replicated writes (TCP mode) |
 | Shard nodes | C++17 | pgvector-backed (TCP mode) or in-memory AVX2 scan (Lambda mode) |
 | Embeddings | snowflake-arctic-embed-s via ONNX (fastembed) | 384-d, shared by ingestion and query time (`rag_common/`); chunks embedded with their section title |
-| LLM | OpenAI gpt-4o-mini | Answer generation with `[n]` citations |
+| LLM | OpenAI gpt-4o-mini (default) or any OpenAI-compatible model, e.g. Gemma 4 | Answer generation with `[n]` citations |
 | Infra | AWS SAM (`infra/`) | Lambda, S3, DynamoDB, budget alert |
 
 ---
@@ -64,7 +64,7 @@ Prerequisites: Docker with the standalone **docker-compose** v2 binary,
 Python 3.11+, Node 18+, CMake + g++ (for the C++ unit tests).
 
 ```bash
-cp .env.example .env            # add OPENAI_API_KEY, or keep LLM_MODE=mock
+cp .env.example .env            # add an LLM key (OpenAI, or Gemini API for Gemma), or keep LLM_MODE=mock
 make up                         # postgres ×3, db nodes ×3, router, gateway, frontend, monitoring
 make ingest                     # full corpus (~4,900 passages) → chunk → embed → load via the router
 make health
@@ -137,6 +137,52 @@ make serverless-health
 
 ---
 
+## Gateway API
+
+| Endpoint | Purpose |
+|----------|---------|
+| `POST /api/ask` | Question → cited answer, as one JSON response |
+| `POST /api/ask/stream` | Same answer as Server-Sent Events: live progress, then the text as it is generated (used by the chat UI) |
+| `POST /api/search` | Retrieval only: ranked passages, no LLM (used by the benchmarks) |
+| `GET /health`, `/ready`, `/metrics` | Health, readiness, Prometheus metrics |
+
+`/api/ask/stream` sends these events, in order:
+
+```
+status   {"stage": "understanding" | "searching" | "reading" | "writing", "passages": 5, "partial": false}
+sources  {"citations": [...]}      every retrieved passage, numbered as in the prompt
+delta    {"text": "..."}           the next piece of the answer
+done     {...same body as /api/ask...}
+error    {"status": 503, "detail": "...", "retry_after": 5}   instead of done, on failure
+```
+
+**Follow-up questions.** Both `/api/ask` endpoints accept the earlier turns:
+`{"question": "...", "history": [{"question": "...", "answer": "..."}]}` (the
+chat UI sends them; the gateway uses the last 4). A follow-up is first
+rewritten by the LLM into a standalone question, which is what gets searched
+(`standalone_question` in the response); if that rewrite fails, e.g. the
+provider is overloaded, the previous question plus the follow-up is searched
+instead. The answer prompt includes the conversation, but answers still come
+only from the retrieved passages. Follow-ups are never cached.
+
+**Saved conversations.** The chat UI saves conversations in the browser
+(`localStorage`; nothing is stored on the server), lists them in the sidebar
+by date, and lets users reopen, rename or delete them. A reopened chat sends
+its own history, so follow-ups keep working days later. Up to 100 chats are
+kept; if browser storage fills up, the oldest are removed first.
+
+A cached answer arrives as a single `done`. Both endpoints share the answer
+cache, the concurrency limit and the error mapping. The chat UI paces the
+progress display (each stage shows for at least ~0.45 s) and reveals the
+streamed text at the stream's average rate, so bursty provider output reads
+as a steady flow.
+
+On AWS the gateway's Function URL uses `InvokeMode: BUFFERED`, so the events
+arrive together when the answer is complete: the UI still works (progress,
+then a smooth reveal), but not token by token. Live streaming there needs
+`InvokeMode: RESPONSE_STREAM` and `AWS_LWA_INVOKE_MODE=response_stream` on
+the gateway; this has not been tested yet.
+
 ## Protocol
 
 Both modes speak the same JSON protocol. Over TCP each message is framed as
@@ -196,6 +242,7 @@ Consistent hashing details:
 |----------|---------|---------|
 | `SEARCH_BACKEND` | `tcp` | `tcp` (local router) or `lambda` (router Lambda) |
 | `LLM_MODE` | `openai` | `mock` for load tests |
+| `OPENAI_MODEL` / `LLM_BASE_URL` | `gpt-4o-mini` / _(empty)_ | Answer model and its OpenAI-compatible endpoint (empty = OpenAI). Gemma 4: `gemma-4-26b-a4b-it` or `gemma-4-31b-it` with `https://generativelanguage.googleapis.com/v1beta/openai/` and a Google AI Studio key in `OPENAI_API_KEY` (thinking is switched off automatically; 31B needs `OPENAI_TIMEOUT` ≈ 40). On AWS: repository variables `LLM_MODEL` / `LLM_BASE_URL`. |
 | `ANSWER_CACHE` / `ANSWER_CACHE_TABLE` | `on` / _(empty)_ | In-process LRU, plus DynamoDB when a table is set. Turn it off for load tests (`AnswerCache=off` in the stack). |
 | `RATE_LIMIT_CONCURRENT` | `64` | Concurrent embed+search+LLM requests per worker |
 | `QUEUE_TIMEOUT_SECONDS` | `5` | Wait for a slot before failing fast with 503 |
@@ -235,7 +282,7 @@ Covered in [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md):
 | Scenario | Cost |
 |----------|------|
 | Idle | **$0 compute.** Storage (S3, DynamoDB, ECR, 7-day logs) ≈ $1–3/yr |
-| Low traffic (≤ ~200k questions/month) | Within the Lambda always-free tier → ≈ $5–20/yr, plus OpenAI usage |
+| Low traffic (≤ ~200k questions/month) | Within the Lambda always-free tier → ≈ $5–20/yr, plus LLM API usage (OpenAI, or the Gemini API for Gemma) |
 | One 15-minute 2,000 req/s load test (mock LLM) | ≈ $5 |
 
 ## Monitoring (local)
@@ -259,4 +306,4 @@ throttles and `ConcurrentExecutions`.
 - [pgvector](https://github.com/pgvector/pgvector)
 - [fastembed](https://github.com/qdrant/fastembed) and [sentence-transformers](https://www.sbert.net/)
 - [Legal RAG Bench](https://huggingface.co/datasets/isaacus/legal-rag-bench)
-- [OpenAI](https://openai.com/)
+- [OpenAI](https://openai.com/) and [Gemma](https://ai.google.dev/gemma) (answer generation)

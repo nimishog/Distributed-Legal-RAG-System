@@ -75,6 +75,14 @@ def mock_llm_client():
         )
     )
     client.close = AsyncMock()
+
+    async def condense_question(history, question):
+        # Like the real client: no history = the question itself.
+        if not history:
+            return question, "none"
+        return f"Standalone: {question}", "rewritten"
+
+    client.condense_question = AsyncMock(side_effect=condense_question)
     return client
 
 

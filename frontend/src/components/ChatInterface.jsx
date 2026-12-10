@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import MessageBubble from './MessageBubble';
-import LoadingIndicator from './LoadingIndicator';
 import ErrorMessage from './ErrorMessage';
 import { LogoMark } from './Brand';
 import { ArrowUpIcon } from './icons';
@@ -46,14 +45,44 @@ function EmptyState({ onPick, disabled }) {
   );
 }
 
-function ChatInterface({ messages, isLoading, error, onSendMessage, onDismissError }) {
-  const messagesEndRef = useRef(null);
+function ChatInterface({ messages, isLoading, waitingElsewhere = false, error, onSendMessage, onRetry, onDismissError }) {
+  const scrollRef = useRef(null);
+  const contentRef = useRef(null);
+  // Follow the conversation while the reader is at the bottom; stop
+  // following as soon as they scroll up to read something.
+  const stickToBottom = useRef(true);
   const textareaRef = useRef(null);
   const [inputValue, setInputValue] = useState('');
 
+  // A new question always brings the view to the bottom, smoothly.
+  const lastRole = messages[messages.length - 1]?.role;
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, isLoading]);
+    const el = scrollRef.current;
+    if (!el || !messages.length) return;
+    if (lastRole === 'user' || messages[messages.length - 2]?.role === 'user') {
+      stickToBottom.current = true;
+      if (el.scrollTo) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      else el.scrollTop = el.scrollHeight;
+    }
+  }, [messages.length, lastRole]);
+
+  // While an answer streams in, keep the newest line in view. Instant
+  // (not smooth) scrolling, so it never fights the text animation.
+  useEffect(() => {
+    const el = scrollRef.current;
+    const content = contentRef.current;
+    if (!el || !content || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => {
+      if (stickToBottom.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [messages.length > 0]);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (el) stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
 
   const resizeInput = useCallback(() => {
     const textarea = textareaRef.current;
@@ -90,6 +119,8 @@ function ChatInterface({ messages, isLoading, error, onSendMessage, onDismissErr
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div
+        ref={scrollRef}
+        onScroll={onScroll}
         className="scrollbar-thin flex-1 overflow-y-auto"
         role="log"
         aria-live="polite"
@@ -98,14 +129,18 @@ function ChatInterface({ messages, isLoading, error, onSendMessage, onDismissErr
         {messages.length === 0 ? (
           <EmptyState onPick={onSendMessage} disabled={isLoading} />
         ) : (
-          <div className="mx-auto w-full max-w-3xl space-y-8 px-4 py-8 sm:px-6">
+          <div ref={contentRef} className="mx-auto w-full max-w-3xl space-y-8 px-4 py-8 sm:px-6">
             {messages.map((msg, idx) => (
-              <MessageBubble key={msg.id || `${msg.role}-${idx}`} message={msg} index={idx} />
+              <MessageBubble
+                key={msg.id || `${msg.role}-${idx}`}
+                message={msg}
+                index={idx}
+                onRetry={onRetry}
+                retryDisabled={isLoading}
+              />
             ))}
-            {isLoading && <LoadingIndicator />}
           </div>
         )}
-        <div ref={messagesEndRef} />
       </div>
 
       <div className="shrink-0 bg-gradient-to-t from-white via-white to-white/0 px-4 pb-4 pt-2 dark:from-zinc-950 dark:via-zinc-950 dark:to-zinc-950/0 sm:px-6">
@@ -118,7 +153,11 @@ function ChatInterface({ messages, isLoading, error, onSendMessage, onDismissErr
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask about an offence, defence or jury direction…"
+                placeholder={
+                  waitingElsewhere
+                    ? 'Waiting for the answer in your other chat…'
+                    : 'Ask about an offence, defence or jury direction…'
+                }
                 disabled={isLoading}
                 rows={1}
                 aria-label="Legal question input"

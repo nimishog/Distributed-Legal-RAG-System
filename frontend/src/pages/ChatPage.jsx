@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import ChatInterface from '../components/ChatInterface';
 import { APP_NAME, StatusPill, ThemeToggle, Wordmark } from '../components/Brand';
-import { ExternalLinkIcon, ICONS_BY_NAME, MenuIcon, NewChatIcon, PanelLeftIcon, XIcon } from '../components/icons';
-import { DOC_SECTIONS } from '../config/links';
+import ConversationList from '../components/ConversationList';
+import DocsMenu from '../components/DocsMenu';
+import { MenuIcon, NewChatIcon, PanelLeftIcon, XIcon } from '../components/icons';
 import { Link } from '../lib/router';
 
-function Sidebar({ open, onClose, navigate, onNewChat, backendStatus }) {
+function Sidebar({ open, onClose, navigate, onNewChat, onSelectChat, chat, backendStatus }) {
   return (
     <>
       {/* Mobile backdrop */}
@@ -43,37 +44,22 @@ function Sidebar({ open, onClose, navigate, onNewChat, backendStatus }) {
           </button>
         </div>
 
-        <nav className="scrollbar-thin mt-4 flex-1 overflow-y-auto px-3 pb-4" aria-label="Documentation">
-          {DOC_SECTIONS.map((section) => (
-            <div key={section.title} className="mb-5">
-              <h2 className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-                {section.title}
-              </h2>
-              <ul>
-                {section.items.map((item) => {
-                  const Icon = ICONS_BY_NAME[item.icon];
-                  return (
-                    <li key={item.label}>
-                      <a
-                        href={item.href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="focus-ring group flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-zinc-600 transition hover:bg-zinc-200/60 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100"
-                      >
-                        {Icon && <Icon className="h-4 w-4 shrink-0" />}
-                        <span className="flex-1 truncate">{item.label}</span>
-                        <ExternalLinkIcon className="h-3 w-3 opacity-0 transition group-hover:opacity-60" />
-                      </a>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ))}
+        <nav className="scrollbar-thin mt-4 flex-1 overflow-y-auto px-2 pb-4" aria-label="Conversations">
+          <ConversationList
+            chats={chat.chats}
+            activeId={chat.activeId}
+            busyId={chat.busyId}
+            onSelect={onSelectChat}
+            onRename={chat.renameChat}
+            onDelete={chat.deleteChat}
+          />
         </nav>
 
         <div className="border-t border-zinc-200 p-3 dark:border-zinc-800/80">
-          <StatusPill status={backendStatus} />
+          <div className="flex items-center justify-between gap-2">
+            <StatusPill status={backendStatus} />
+            <DocsMenu />
+          </div>
           <p className="mt-3 px-1 text-[11px] leading-relaxed text-zinc-400 dark:text-zinc-500">
             Victorian Criminal Charge Book corpus. Research assistance only, not legal advice.
           </p>
@@ -96,9 +82,16 @@ function ChatPage({ navigate, theme, onToggleTheme, backendStatus, chat }) {
   };
 
   const newChat = () => {
-    chat.clearChat();
+    chat.newChat();
     closeOnMobile();
   };
+
+  const selectChat = (id) => {
+    chat.selectChat(id);
+    closeOnMobile();
+  };
+
+  const title = chat.activeChat?.title || 'New chat';
 
   return (
     <div className="flex h-[100dvh] overflow-hidden bg-white dark:bg-zinc-950">
@@ -107,20 +100,22 @@ function ChatPage({ navigate, theme, onToggleTheme, backendStatus, chat }) {
         onClose={() => setSidebarOpen(false)}
         navigate={navigate}
         onNewChat={newChat}
+        onSelectChat={selectChat}
+        chat={chat}
         backendStatus={backendStatus}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-zinc-200/70 px-3 dark:border-zinc-800/60 sm:px-4">
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
             {!sidebarOpen && (
               <button type="button" className="icon-btn" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar">
                 <MenuIcon className="h-[18px] w-[18px] md:hidden" />
                 <PanelLeftIcon className="hidden h-[18px] w-[18px] md:block" />
               </button>
             )}
-            <span className="px-2 text-sm font-medium text-zinc-700 dark:text-zinc-300">
-              {sidebarOpen ? 'Legal research' : APP_NAME}
+            <span className="min-w-0 truncate px-2 text-sm font-medium text-zinc-700 dark:text-zinc-300" title={title}>
+              {title}
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -142,9 +137,10 @@ function ChatPage({ navigate, theme, onToggleTheme, backendStatus, chat }) {
         <ChatInterface
           messages={chat.messages}
           isLoading={chat.isLoading}
+          waitingElsewhere={chat.busyId !== null && chat.busyId !== chat.activeId}
           error={chat.error}
           onSendMessage={chat.sendMessage}
-          onClearChat={chat.clearChat}
+          onRetry={chat.retry}
           onDismissError={chat.dismissError}
         />
       </div>

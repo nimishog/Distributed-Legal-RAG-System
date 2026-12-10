@@ -17,6 +17,7 @@ function setReducedMotion(reduce) {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   document.documentElement.classList.remove('dark');
   window.history.pushState({}, '', '/');
   // Never resolves: these tests are about rendering, not the health check.
@@ -166,15 +167,19 @@ describe('routing', () => {
     expect(screen.getByLabelText('Legal question input')).toBeInTheDocument();
   });
 
-  it('renders the chat directly on /chat with sidebar documentation links', () => {
+  it('renders the chat directly on /chat; documentation links are in the book menu', () => {
     window.history.pushState({}, '', '/chat');
     render(<App />);
     expect(screen.getByText('Ask a legal question')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /About Juris Core/ })).toHaveAttribute(
+    // Not in the sidebar any more...
+    expect(screen.queryByRole('link', { name: /About Juris Core/ })).not.toBeInTheDocument();
+    // ...but one click away, next to the connection status.
+    fireEvent.click(screen.getByRole('button', { name: 'Documentation and resources' }));
+    expect(screen.getByRole('menuitem', { name: /About Juris Core/ })).toHaveAttribute(
       'href',
       expect.stringContaining('README.md')
     );
-    expect(screen.getByRole('link', { name: /Retrieval quality/ })).toHaveAttribute(
+    expect(screen.getByRole('menuitem', { name: /Retrieval quality/ })).toHaveAttribute(
       'href',
       expect.stringContaining('docs/RETRIEVAL_EXPERIMENTS.md')
     );

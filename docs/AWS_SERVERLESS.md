@@ -12,7 +12,8 @@ Vercel SPA ──HTTPS──▶ Lambda Function URL
     3. lambda:Invoke router  ──▶  router Lambda (C++, ROLE=router)
                                     parallel Invoke → shard-0 / shard-1 / shard-2
                                     (C++, ROLE=shard, snapshots in memory)
-    4. OpenAI gpt-4o-mini (or LLM_MODE=mock) → cache complete answers
+    4. LLM answer: OpenAI gpt-4o-mini by default, or Gemma 4 via the Gemini
+       API (LlmModel / LlmBaseUrl), or LLM_MODE=mock → cache complete answers
 ```
 
 * **Sharding.** Each chunk is stored on 2 of the 3 shards, placed by
@@ -38,8 +39,9 @@ Vercel SPA ──HTTPS──▶ Lambda Function URL
 
 These figures assume `LLM_MODE=mock` and requests that miss the cache. With
 the real LLM, each request holds its gateway instance for 1–3 s. Real traffic
-at that volume depends on the answer cache, and on OpenAI's rate limits (about
-500 req/s on gpt-4o-mini even at the top usage tier).
+at that volume depends on the answer cache, and on the LLM provider's rate
+limits: about 500 req/s on gpt-4o-mini even at OpenAI's top usage tier, and
+far less on the Gemini API's free tier if you use Gemma.
 
 Back-pressure comes from Lambda concurrency: the account quota, and
 optionally `GatewayReservedConcurrency`. Requests above the limit get
@@ -95,11 +97,11 @@ would leave the rest of the account under its unreserved minimum, so a
 reservation only works when `limit − reservation ≥ 100`.
 
 The prod deploy reserves **10** by default: the Function URL is public, and
-the cap bounds how many questions can reach OpenAI at once. That needs a
+the cap bounds how many questions can reach the LLM provider at once. That needs a
 quota of at least 110. On a smaller quota, set the repository variable
 `PROD_GATEWAY_CONCURRENCY` to `0` (no reservation; the account quota is then
 the only cap). The loadtest stack defaults to no reservation. Either way, also
-set a monthly hard limit on the OpenAI key.
+set a monthly spending limit with the LLM provider.
 
 ## One-time setup
 
@@ -121,12 +123,23 @@ set a monthly hard limit on the OpenAI key.
    * secret `AWS_DEPLOY_ROLE_ARN`: the `DeployRoleArn` output of the bootstrap stack
    * secret `BUDGET_EMAIL` (optional): address for the monthly budget alert
    * variable `CORS_ORIGIN` (optional): defaults to `https://distributed-legal-rag.vercel.app`
-4. **OpenAI key** (stored as an SSM SecureString; the standard tier is free):
+4. **LLM API key** (stored as an SSM SecureString). The parameter keeps its
+   name `/legal-rag/openai_api_key` whichever provider you use:
    ```bash
    aws ssm put-parameter --region ap-south-1 --type SecureString \
-     --name /legal-rag/openai_api_key --value 'sk-...'
+     --name /legal-rag/openai_api_key --value '<key>'
    ```
-   Also set a monthly hard usage limit in the OpenAI dashboard.
+   * **OpenAI (default):** an OpenAI key. Set a monthly hard usage limit in
+     the OpenAI dashboard.
+   * **Gemma 4 via the Gemini API:** a Google AI Studio key, plus the
+     repository variables `LLM_MODEL` (`gemma-4-26b-a4b-it` or
+     `gemma-4-31b-it`) and `LLM_BASE_URL`
+     (`https://generativelanguage.googleapis.com/v1beta/openai/`). The free
+     tier has low rate limits and is sometimes overloaded ("high demand");
+     excess requests get a 503 with `Retry-After`. Prefer the 26B model: in
+     testing it answered in about 2 s, the 31B in about 17 s, which leaves
+     little room under the gateway's 30 s Lambda timeout.
+   Add `--overwrite` to replace an existing key.
 
 ## Deploy
 

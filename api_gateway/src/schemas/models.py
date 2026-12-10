@@ -18,10 +18,20 @@ class Citation(BaseModel):
     metadata: Dict[str, Any] = {}
 
 
+class ChatTurn(BaseModel):
+    """One earlier exchange in the conversation, sent back by the client."""
+    question: str = Field(..., min_length=1, max_length=2000)
+    answer: str = Field(..., max_length=8000)
+
+
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
     top_k: int = Field(default=5, ge=1, le=20)
     include_citations: bool = Field(default=True)
+    # Earlier turns of this conversation, oldest first. Lets follow-ups such
+    # as "what about the second element?" be understood. Only the most recent
+    # few are used (MAX_HISTORY_TURNS in llm_client.py).
+    history: List[ChatTurn] = Field(default_factory=list, max_length=20)
 
 
 class AskResponse(BaseModel):
@@ -34,6 +44,8 @@ class AskResponse(BaseModel):
     partial: bool = False
     search_results_count: int = 0
     cached: bool = False
+    # For a follow-up: the standalone question that was actually searched for.
+    standalone_question: Optional[str] = None
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 

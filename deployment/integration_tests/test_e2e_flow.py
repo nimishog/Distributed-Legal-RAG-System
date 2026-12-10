@@ -13,7 +13,7 @@ from typing import Dict, Any
 import pytest
 
 # These are end-to-end tests that require a live API gateway AND a valid
-# OpenAI API key. They are meant to be run manually:
+# LLM API key (OpenAI, or a Google AI Studio key for Gemma). They are meant to be run manually:
 #   python deployment/integration_tests/test_e2e_flow.py
 # or in a dedicated live environment with E2E_LIVE=1. Skip them during normal
 # pytest collection so `pytest` does not fail without a live backend.
@@ -68,7 +68,8 @@ def ask_question(question: str, top_k: int = 5) -> Dict[str, Any]:
     assert "llm_latency_ms" in data, "Missing llm_latency_ms"
     assert "total_latency_ms" in data, "Missing total_latency_ms"
     assert "model" in data, "Missing model field"
-    assert data["model"] == "gpt-4o-mini", f"Unexpected model: {data['model']}"
+    expected_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    assert data["model"] == expected_model, f"Unexpected model: {data['model']} (expected {expected_model})"
     
     # Verify citations structure
     for citation in data["citations"]:

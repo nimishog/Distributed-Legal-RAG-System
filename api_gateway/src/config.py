@@ -35,8 +35,10 @@ class Settings(BaseSettings):
     aws_region: str = Field(default="ap-south-1", alias="AWS_REGION")
 
     # --- LLM --------------------------------------------------------------
+    # The OPENAI_* names are kept for compatibility; they configure whichever
+    # OpenAI-compatible provider LLM_BASE_URL points at (OpenAI by default).
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
-    # SSM SecureString holding the key (serverless deployment).
+    # SSM SecureString holding the provider's key (serverless deployment).
     openai_api_key_ssm_param: str = Field(default="", alias="OPENAI_API_KEY_SSM_PARAM")
     openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
     openai_max_tokens: int = Field(default=500, alias="OPENAI_MAX_TOKENS")
@@ -44,6 +46,12 @@ class Settings(BaseSettings):
     openai_timeout: float = Field(default=20.0, alias="OPENAI_TIMEOUT")
 
     llm_mode: str = Field(default="openai", alias="LLM_MODE")
+    # Any OpenAI-compatible chat-completions endpoint. Empty = OpenAI itself.
+    # Gemma 4 via the Gemini API:
+    #   LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+    #   OPENAI_MODEL=gemma-4-26b-a4b-it (or gemma-4-31b-it)
+    #   OPENAI_API_KEY=<Google AI Studio key>
+    llm_base_url: str = Field(default="", alias="LLM_BASE_URL")
 
     # --- Answer cache -----------------------------------------------------
     answer_cache: str = Field(default="on", alias="ANSWER_CACHE")  # on | off

@@ -1,35 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LogoMark } from './Brand';
-import { AlertIcon, CheckIcon, ChevronDownIcon, CopyIcon } from './icons';
-
-const CITATION_MARK = /(\[\d+\])/g;
+import { AlertIcon, CheckIcon, ChevronDownIcon, CopyIcon, RetryIcon, SearchIcon } from './icons';
+import RichText, { tidyPartial } from './RichText';
+import StatusIndicator from './StatusIndicator';
+import { useSmoothReveal } from '../lib/useSmoothReveal';
 
 function citationTitle(citation) {
   const m = citation.metadata || {};
   return m.title || m.source || `Passage ${citation.index}`;
-}
-
-// Turns "[2]" markers in the answer into buttons that open that source.
-function AnswerText({ text, citations, onCite }) {
-  const known = new Set(citations.map((c) => c.index));
-  return text.split(CITATION_MARK).map((part, i) => {
-    const match = /^\[(\d+)\]$/.exec(part);
-    const n = match ? Number(match[1]) : null;
-    if (n !== null && known.has(n)) {
-      return (
-        <button
-          key={i}
-          type="button"
-          onClick={() => onCite(n)}
-          className="focus-ring mx-0.5 inline-block rounded bg-amber-500/15 px-1.5 py-[3px] align-[0.1em] font-mono text-[10.5px] font-medium leading-none text-amber-800 transition hover:bg-amber-500/30 dark:text-amber-300"
-          aria-label={`Show source ${n}`}
-        >
-          {n}
-        </button>
-      );
-    }
-    return <span key={i}>{part}</span>;
-  });
 }
 
 function MetaChips({ message }) {
@@ -94,7 +72,7 @@ function Sources({ citations, expanded, setExpanded }) {
         {citations.map((citation, idx) => {
           const open = allOpen || expanded === idx;
           return (
-            <li key={citation.source_id || idx} id={`source-${citation.source_id || idx}`} className="px-4 py-3">
+            <li key={citation.source_id || idx} className="px-4 py-3">
               <div className="flex items-start gap-3">
                 <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-500 font-mono text-[11px] font-semibold text-zinc-950">
                   {citation.index}
@@ -135,11 +113,126 @@ function Sources({ citations, expanded, setExpanded }) {
   );
 }
 
-function MessageBubble({ message }) {
+// Soft caret at the end of text that is still arriving.
+const StreamingCaret = (
+  <span
+    className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.2em] rounded-full bg-amber-500 animate-pulse"
+    aria-hidden="true"
+    data-testid="streaming-caret"
+  />
+);
+
+function AssistantMessage({ message }) {
   // null = collapsed, 'all' = every excerpt, a number = that single excerpt.
   const [expanded, setExpanded] = useState(null);
-  const citations = message.citations || [];
+  const content = message.content || '';
+  const finished = !message.pending && !message.streaming;
+  // Final citations once the answer is complete; while streaming, every
+  // retrieved passage, so [n] markers become buttons as soon as they appear.
+  const citations = finished ? message.citations || [] : message.candidates || [];
 
+  const { count, caughtUp } = useSmoothReveal(content, {
+    streaming: !finished,
+    enabled: Boolean(message.animate),
+  });
+  const settled = finished && caughtUp;
+  const shown = settled ? content : tidyPartial(content.slice(0, count));
+
+  const openCitation = (n) => {
+    const idx = (message.citations || []).findIndex((c) => c.index === n);
+    if (idx >= 0 && expanded !== 'all') setExpanded(idx);
+  };
+
+  if (message.pending && !content) {
+    return (
+      <StatusIndicator
+        stage={message.stage}
+        passages={message.passages}
+        startedAt={message.startedAt}
+        followUp={Boolean(message.followUp)}
+      />
+    );
+  }
+
+  return (
+    <div className="group flex gap-3 animate-fade-in" data-testid="assistant-message" aria-busy={!settled}>
+      <LogoMark className="mt-0.5 h-7 w-7 rounded-lg" />
+      <div className="min-w-0 flex-1">
+        {message.partial && (
+          <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+            <AlertIcon className="mt-px h-3.5 w-3.5 shrink-0" />
+            Some search shards were unavailable, so relevant passages may be missing from this answer.
+          </div>
+        )}
+        <div className="break-words text-[0.95rem] leading-7 text-zinc-800 dark:text-zinc-200">
+          <RichText text={shown} citations={citations} onCite={openCitation} tail={settled ? null : StreamingCaret} />
+        </div>
+
+        {settled && (
+          <div className="animate-fade-in">
+            {message.standaloneQuestion && (
+              <p
+                className="mt-3 flex items-start gap-1.5 text-xs text-zinc-400 dark:text-zinc-500"
+                data-testid="standalone-question"
+              >
+                <SearchIcon className="mt-px h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Searched for: <span className="italic">{message.standaloneQuestion}</span>
+                </span>
+              </p>
+            )}
+            {citations.length > 0 && (
+              <Sources citations={citations} expanded={expanded} setExpanded={setExpanded} />
+            )}
+            <div className="mt-3 flex items-center gap-2">
+              <CopyButton text={content} />
+              <MetaChips message={message} />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Seconds left before a retry is worth trying (the server's Retry-After),
+// counting down live; 0 when it can be retried now.
+function useRetryCountdown(retryAfter, failedAt) {
+  const remaining = () =>
+    retryAfter && failedAt ? Math.max(0, Math.ceil(retryAfter - (Date.now() - failedAt) / 1000)) : 0;
+  const [left, setLeft] = useState(remaining);
+  useEffect(() => {
+    setLeft(remaining());
+    if (!retryAfter || !failedAt) return undefined;
+    const id = setInterval(() => {
+      const r = remaining();
+      setLeft(r);
+      if (r === 0) clearInterval(id);
+    }, 250);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [retryAfter, failedAt]);
+  return left;
+}
+
+function RetryButton({ message, onRetry, disabled }) {
+  const left = useRetryCountdown(message.retryAfter, message.failedAt);
+  const waiting = left > 0;
+  return (
+    <button
+      type="button"
+      onClick={() => onRetry(message.id)}
+      disabled={disabled || waiting}
+      className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition hover:border-red-500/60 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-transparent dark:text-red-300 dark:hover:bg-red-500/10"
+      aria-label={waiting ? `Retry in ${left} second${left === 1 ? '' : 's'}` : 'Retry this question'}
+    >
+      <RetryIcon className={`h-3.5 w-3.5 ${waiting ? '' : 'transition-transform group-hover:-rotate-45'}`} />
+      {waiting ? `Retry in ${left}s` : 'Retry'}
+    </button>
+  );
+}
+
+function MessageBubble({ message, onRetry, retryDisabled = false }) {
   if (message.role === 'user') {
     return (
       <div className="flex justify-end animate-fade-in-up">
@@ -156,41 +249,21 @@ function MessageBubble({ message }) {
         <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-red-500/10 text-red-500">
           <AlertIcon className="h-4 w-4" />
         </span>
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/5 px-4 py-2.5 text-sm text-red-700 dark:text-red-300">
-          {message.content}
+        <div className="min-w-0">
+          <div className="rounded-2xl border border-red-500/30 bg-red-500/5 px-4 py-2.5 text-sm text-red-700 dark:text-red-300">
+            {message.content}
+          </div>
+          {onRetry && message.question && (
+            <div className="group mt-2">
+              <RetryButton message={message} onRetry={onRetry} disabled={retryDisabled} />
+            </div>
+          )}
         </div>
       </div>
     );
   }
 
-  const openCitation = (n) => {
-    const idx = citations.findIndex((c) => c.index === n);
-    if (idx >= 0 && expanded !== 'all') setExpanded(idx);
-  };
-
-  return (
-    <div className="group flex gap-3 animate-fade-in-up">
-      <LogoMark className="mt-0.5 h-7 w-7 rounded-lg" />
-      <div className="min-w-0 flex-1">
-        {message.partial && (
-          <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
-            <AlertIcon className="mt-px h-3.5 w-3.5 shrink-0" />
-            Some search shards were unavailable, so relevant passages may be missing from this answer.
-          </div>
-        )}
-        <div className="whitespace-pre-wrap break-words text-[0.95rem] leading-7 text-zinc-800 dark:text-zinc-200">
-          <AnswerText text={message.content || ''} citations={citations} onCite={openCitation} />
-        </div>
-
-        {citations.length > 0 && <Sources citations={citations} expanded={expanded} setExpanded={setExpanded} />}
-
-        <div className="mt-3 flex items-center gap-2">
-          <CopyButton text={message.content || ''} />
-          <MetaChips message={message} />
-        </div>
-      </div>
-    </div>
-  );
+  return <AssistantMessage message={message} />;
 }
 
 export default MessageBubble;

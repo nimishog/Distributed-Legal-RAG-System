@@ -29,19 +29,30 @@ Parameters:
     Type: String
     AllowedValues: [openai, mock]
     Default: openai
+  LlmModel:
+    Type: String
+    Default: gpt-4o-mini
+    Description: Answer model, e.g. gpt-4o-mini, or gemma-4-26b-a4b-it / gemma-4-31b-it with LlmBaseUrl set to the Gemini API.
+  LlmBaseUrl:
+    Type: String
+    Default: ""
+    Description: >
+      OpenAI-compatible endpoint for LlmModel; empty = OpenAI. Gemma 4 on the
+      Gemini API: https://generativelanguage.googleapis.com/v1beta/openai/
+      (then store the Google AI Studio key in the OpenAIKeyParameter).
   AnswerCache:
     Type: String
     AllowedValues: ["on", "off"]
     Default: "on"
     Description: >
       Answer cache (in-process LRU + DynamoDB). Keep "on" in prod to avoid
-      repeat OpenAI calls. Use "off" for load tests: with unique questions
+      repeat LLM calls. Use "off" for load tests: with unique questions
       every request would write a 2-4 KB item, exceeding a new on-demand
       table's initial write capacity, and it would skew latency numbers.
   OpenAIKeyParameter:
     Type: String
     Default: /legal-rag/openai_api_key
-    Description: SSM SecureString parameter holding the OpenAI API key.
+    Description: SSM SecureString parameter holding the API key for the LLM provider (OpenAI, or Google AI Studio for Gemma).
   CorsOrigin:
     Type: String
     Default: https://distributed-legal-rag.vercel.app
@@ -229,6 +240,8 @@ Resources:
           ANSWER_CACHE_TABLE: !Ref AnswerCacheTable
           CORPUS_VERSION: !Ref CorpusVersion
           LLM_MODE: !Ref LlmMode
+          OPENAI_MODEL: !Ref LlmModel
+          LLM_BASE_URL: !Ref LlmBaseUrl
           OPENAI_API_KEY_SSM_PARAM: !Ref OpenAIKeyParameter
           # CORS is configured on the Function URL below; app-level CORS off.
           CORS_MODE: none

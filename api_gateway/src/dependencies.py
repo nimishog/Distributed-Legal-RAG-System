@@ -4,7 +4,7 @@ from typing import Optional, Union
 from .config import get_settings
 from .services.answer_cache import AnswerCache
 from .services.db_client import LambdaRouterClient, RouterClient, build_search_backend
-from .services.llm_client import LLMClient
+from .services.llm_client import PROMPT_VERSION, LLMClient
 
 SearchBackend = Union[RouterClient, LambdaRouterClient]
 
@@ -47,7 +47,7 @@ def get_answer_cache() -> AnswerCache:
             ttl_seconds=s.answer_cache_ttl_seconds,
             lru_size=s.answer_cache_lru_size,
             # Anything that changes the answer belongs in the key namespace.
-            namespace=f"{s.corpus_version}|{s.embedding_model}|{s.llm_mode}|{s.openai_model}",
+            namespace=f"{s.corpus_version}|{s.embedding_model}|{s.llm_mode}|{s.openai_model}|prompt{PROMPT_VERSION}",
             region=s.aws_region,
         )
     return _answer_cache

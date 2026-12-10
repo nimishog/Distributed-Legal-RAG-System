@@ -55,7 +55,7 @@ jobs:
       STAGE: ${{ github.event.inputs.stage || 'prod' }}
       LLM_MODE: ${{ github.event.inputs.llm_mode || 'openai' }}
       # Prod is public with no auth, so cap concurrent gateway instances (and
-      # with them OpenAI spend). Needs an account quota >= 110; on a smaller
+      # with them LLM API spend). Needs an account quota >= 110; on a smaller
       # quota set the repository variable PROD_GATEWAY_CONCURRENCY to 0.
       GATEWAY_CONCURRENCY: ${{ github.event.inputs.gateway_reserved_concurrency || ((github.event.inputs.stage || 'prod') == 'prod' && (vars.PROD_GATEWAY_CONCURRENCY || '10')) || '0' }}
       ANSWER_CACHE: ${{ github.event.inputs.answer_cache || 'on' }}
@@ -121,6 +121,12 @@ jobs:
         env:
           BUDGET_EMAIL: ${{ secrets.BUDGET_EMAIL }}
           CORS_ORIGIN: ${{ vars.CORS_ORIGIN || 'https://distributed-legal-rag.vercel.app' }}
+          # Answer model: repository variables, so pushes to main keep using
+          # them. Unset = OpenAI gpt-4o-mini. For Gemma 4 set LLM_MODEL (e.g.
+          # gemma-4-26b-a4b-it) and LLM_BASE_URL (the Gemini API's OpenAI
+          # endpoint), and put the Google AI Studio key in the SSM parameter.
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'gpt-4o-mini' }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || '' }}
         run: |
           STACK="legal-rag-${STAGE}"
           # Keep the currently published corpus version (set by ingest.yml).
@@ -143,6 +149,8 @@ jobs:
               CppImageRepo="${{ steps.repos.outputs.cpp }}" \
               CorpusVersion="$CORPUS_VERSION" \
               LlmMode="$LLM_MODE" \
+              LlmModel="$LLM_MODEL" \
+              LlmBaseUrl="$LLM_BASE_URL" \
               AnswerCache="$ANSWER_CACHE" \
               CorsOrigin="$CORS_ORIGIN" \
               GatewayReservedConcurrency="$GATEWAY_CONCURRENCY" \
