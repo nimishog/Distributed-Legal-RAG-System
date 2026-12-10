@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import App from '../src/App';
-import LandingPage, { HERO_PHRASES, HERO_PREFIX, HERO_TEXT } from '../src/pages/LandingPage';
+import LandingPage, { HERO_PHRASES, HERO_PREFIX, HERO_TEXT, caretIndex } from '../src/pages/LandingPage';
 import MessageBubble from '../src/components/MessageBubble';
 import { apiClient } from '../src/api/axios_client';
 import { THEME_STORAGE_KEY, getInitialTheme } from '../src/lib/theme';
@@ -64,8 +64,8 @@ describe('landing page', () => {
   function advanceUntil(el, predicate, seen, limitMs = 20000) {
     for (let t = 0; t < limitMs; t += 20) {
       act(() => vi.advanceTimersByTime(20));
-      seen.push(el.textContent);
-      if (predicate(el.textContent)) return true;
+      seen.push(el.dataset.typed);
+      if (predicate(el.dataset.typed)) return true;
     }
     return false;
   }
@@ -74,7 +74,7 @@ describe('landing page', () => {
     vi.useFakeTimers();
     render(<LandingPage navigate={() => {}} theme="dark" onToggleTheme={() => {}} />);
     const typed = screen.getByTestId('hero-typed');
-    expect(typed.textContent).toBe('');
+    expect(typed.dataset.typed).toBe('');
 
     const seen = [];
     // Types the first full line, one character at a time.
@@ -104,9 +104,35 @@ describe('landing page', () => {
     vi.useFakeTimers();
     render(<LandingPage navigate={() => {}} theme="dark" onToggleTheme={() => {}} />);
     const typed = screen.getByTestId('hero-typed');
-    expect(typed.textContent).toBe(HERO_TEXT);
+    expect(typed.dataset.typed).toBe(HERO_TEXT);
     act(() => vi.advanceTimersByTime(30000));
-    expect(typed.textContent).toBe(HERO_TEXT);
+    expect(typed.dataset.typed).toBe(HERO_TEXT);
+  });
+
+  it('places the caret right after the last non-space character', () => {
+    const line = HERO_PREFIX + HERO_PHRASES[0];
+    expect(caretIndex(line, 0)).toBe(0);
+    expect(caretIndex(line, 5)).toBe(5); // "Legal|"
+    expect(caretIndex(line, 6)).toBe(5); // "Legal |" -> caret stays after "l"
+    expect(caretIndex(line, HERO_PREFIX.length)).toBe(HERO_PREFIX.length - 1); // after the comma
+    expect(caretIndex(line, line.length)).toBe(line.length);
+  });
+
+  it('never shows the caret after a space during a full type/delete cycle', () => {
+    vi.useFakeTimers();
+    render(<LandingPage navigate={() => {}} theme="dark" onToggleTheme={() => {}} />);
+    const typed = screen.getByTestId('hero-typed');
+    const target = HERO_PREFIX + HERO_PHRASES[1];
+    for (let t = 0; t < 20000 && typed.dataset.typed !== target; t += 20) {
+      act(() => vi.advanceTimersByTime(20));
+      const caret = screen.getByTestId('hero-caret');
+      const at = Number(caret.dataset.at);
+      // The caret follows the last visible character, never a space.
+      expect(at).toBeLessThanOrEqual(typed.dataset.typed.length);
+      const lineNow = typed.textContent;
+      if (at > 0) expect(lineNow[at - 1]).not.toMatch(/\s/);
+    }
+    expect(typed.dataset.typed).toBe(target);
   });
 
   it('reserves room for the longest tagline so the page does not jump', () => {

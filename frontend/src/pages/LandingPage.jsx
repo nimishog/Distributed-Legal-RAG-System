@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { APP_NAME, ThemeToggle, Wordmark } from '../components/Brand';
 import {
   ArrowRightIcon,
@@ -83,41 +83,121 @@ function External({ href, children, className = '' }) {
   );
 }
 
-const caret = (
-  <span className="ml-1 inline-block h-[0.85em] w-[3px] translate-y-[0.08em] rounded-sm bg-amber-500 align-baseline animate-blink" />
-);
+// Where the caret goes: right after the last visible non-space character.
+// After a typed space it would sit one space-width away, or at the start of
+// the next line when that space ends a line.
+export function caretIndex(line, count) {
+  let i = Math.min(count, line.length);
+  while (i > 0 && /\s/.test(line[i - 1])) i -= 1;
+  return i;
+}
 
-// Prefix in the normal colour, the tagline in the accent gradient.
-function HeroLine({ text }) {
-  const prefix = text.slice(0, HERO_PREFIX.length);
-  const phrase = text.slice(HERO_PREFIX.length);
+/**
+ * One line, one span per character. The DOM structure is identical on every
+ * frame: typing or deleting only toggles one character's visibility. Widths,
+ * line breaks and the gradient (which spans the whole tagline) therefore
+ * cannot move while the text animates.
+ */
+const HeroChars = memo(function HeroChars({ line, count }) {
+  const char = (i) => (
+    <span key={i} data-i={i} className={i < count ? undefined : 'invisible'}>
+      {line[i]}
+    </span>
+  );
+  const split = HERO_PREFIX.length;
+  const indices = [...line].map((_, i) => i);
   return (
     <>
-      {prefix}
-      {phrase && <span className="text-gradient">{phrase}</span>}
-      {caret}
+      {indices.slice(0, split).map(char)}
+      <span className="text-gradient">{indices.slice(split).map(char)}</span>
     </>
+  );
+});
+
+/**
+ * The caret is an overlay, not part of the text: it is moved (transform only)
+ * to the right edge of the last visible character, so it always sits on that
+ * character's line with no gap and can never affect wrapping. Solid while
+ * typing or deleting, blinking only while a finished line is shown.
+ */
+function HeroCaret({ rootRef, line, count, blink }) {
+  const caretRef = useRef(null);
+  const at = caretIndex(line, count);
+
+  const place = useCallback(() => {
+    const root = rootRef.current;
+    const caret = caretRef.current;
+    if (!root || !caret) return;
+    const anchor = root.querySelector(`[data-i="${Math.max(at - 1, 0)}"]`);
+    if (!anchor) return;
+    // Sub-pixel rects, not offsetLeft/offsetWidth: those round to whole
+    // pixels, which made the caret wobble up to ±0.7 px against the text.
+    const fontSize = parseFloat(getComputedStyle(root).fontSize) || 16;
+    const rootBox = root.getBoundingClientRect();
+    const box = anchor.getBoundingClientRect();
+    const x = (at === 0 ? box.left : box.right) - rootBox.left;
+    const y = box.top - rootBox.top + fontSize * 0.12;
+    caret.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  }, [rootRef, at]);
+
+  // Before paint, so the caret never shows in a stale position.
+  useLayoutEffect(place, [place, line]);
+
+  // Re-place when the layout changes underneath: resize, or the web font
+  // finishing loading (it changes every character's width).
+  const placeRef = useRef(place);
+  placeRef.current = place;
+  useEffect(() => {
+    const replace = () => placeRef.current();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(replace) : null;
+    if (ro && rootRef.current) ro.observe(rootRef.current);
+    document.fonts?.ready?.then(replace);
+    window.addEventListener('resize', replace);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', replace);
+    };
+  }, [rootRef]);
+
+  return (
+    <span
+      ref={caretRef}
+      data-testid="hero-caret"
+      data-at={at}
+      className={`pointer-events-none absolute left-0 top-0 h-[0.85em] w-[3px] rounded-sm bg-amber-500 will-change-transform ${
+        blink ? 'animate-blink' : ''
+      }`}
+    />
   );
 }
 
 function TypewriterHeadline() {
-  const { index, count } = useTypewriterLoop(HERO_PREFIX, HERO_PHRASES);
-  const typed = (HERO_PREFIX + HERO_PHRASES[index]).slice(0, count);
+  const { index, count, idle } = useTypewriterLoop(HERO_PREFIX, HERO_PHRASES);
+  const line = HERO_PREFIX + HERO_PHRASES[index];
+  const typedRef = useRef(null);
 
   return (
     <h1
       aria-label={HERO_TEXT}
       className="grid text-balance text-5xl font-semibold leading-[1.05] tracking-tight text-zinc-900 dark:text-white sm:text-6xl lg:text-[4.25rem]"
     >
-      {/* Every full line sits invisibly in the same grid cell, so the heading
-          is always as tall as the longest tagline and nothing below jumps. */}
+      {/* Every full line sits invisibly in the same grid cell, rendered the
+          same way as the animated one, so the heading is always as tall as the
+          longest tagline and nothing below jumps. */}
       {HERO_PHRASES.map((phrase) => (
         <span key={phrase} className="invisible col-start-1 row-start-1" aria-hidden="true">
-          <HeroLine text={HERO_PREFIX + phrase} />
+          <HeroChars line={HERO_PREFIX + phrase} count={Infinity} />
         </span>
       ))}
-      <span className="col-start-1 row-start-1" aria-hidden="true" data-testid="hero-typed">
-        <HeroLine text={typed} />
+      <span
+        ref={typedRef}
+        className="relative col-start-1 row-start-1"
+        aria-hidden="true"
+        data-testid="hero-typed"
+        data-typed={line.slice(0, count)}
+      >
+        <HeroChars line={line} count={count} />
+        <HeroCaret rootRef={typedRef} line={line} count={count} blink={idle} />
       </span>
     </h1>
   );
