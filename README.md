@@ -13,7 +13,6 @@ The production design targets **10,000 users each sending one query every
 5 seconds (2,000 req/s)**. When idle it costs nothing beyond storage. See
 [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md).
 
-- **Frontend (Vercel):** https://distributed-legal-rag.vercel.app
 - **Corpus:** [isaacus/legal-rag-bench](https://huggingface.co/datasets/isaacus/legal-rag-bench):
   passages from the Victorian (Australia) Criminal Charge Book
 
