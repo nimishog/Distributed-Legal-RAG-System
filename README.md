@@ -17,6 +17,20 @@ The production design targets **10,000 users each sending one query every
 - **Corpus:** [isaacus/legal-rag-bench](https://huggingface.co/datasets/isaacus/legal-rag-bench):
   passages from the Victorian (Australia) Criminal Charge Book
 
+## Screenshots
+
+An answered question, with numbered citations to the retrieved Charge Book
+passages and the per-request timings (search 5 ms, answer generation 4.3 s):
+
+![Chat: the elements of theft, with five cited sources](docs/images/chat-answer.png)
+
+The landing page:
+
+![Juris Core landing page](docs/images/landing.png)
+
+Captured from the local stack (full corpus, snowflake-arctic-embed-s, answers
+from Gemma 4 via the Gemini API) with `scripts/take_screenshots.py`.
+
 ---
 
 ## Architecture
@@ -297,6 +311,8 @@ dashboards cover:
 - container memory.
 
 See [GRAFANA_DASHBOARD.md](GRAFANA_DASHBOARD.md) for the queries.
+
+![Grafana dashboard: host usage, service health, gateway rate and latency, LLM tokens and per-shard Postgres commits](docs/images/grafana-dashboard.png)
 
 In AWS, use the built-in Lambda metrics in CloudWatch: invocations, duration,
 throttles and `ConcurrentExecutions`.

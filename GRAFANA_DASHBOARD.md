@@ -9,6 +9,8 @@ RAG stack. It is provisioned automatically by `docker-compose.local.yml`:
 - `provisioning/dashboards.yaml` points at `/var/lib/grafana/dashboards`.
 - `grafana-dashboard.json` is mounted at `/var/lib/grafana/dashboards/home.json`.
 
+![The dashboard during a retrieval benchmark run and a few answered questions](docs/images/grafana-dashboard.png)
+
 Only metrics that are actually exported are shown. The router and C++ database
 nodes do not expose Prometheus metrics, so there are no fictional
 `cpp_router_*` / `cpp_database_*` panels.
