@@ -62,14 +62,18 @@ jobs:
           curl -fsSL "https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k6-v${K6_VERSION}-linux-amd64.tar.gz" \
             | sudo tar -xz -C /usr/local/bin --strip-components=1 "k6-v${K6_VERSION}-linux-amd64/k6"
           k6 version
+      # Smoke the same endpoint the load test will hit: against prod,
+      # /api/ask reaches the real LLM, whose rate limits would fail the gate.
       - name: Run smoke
         env:
           BASE_URL: ${{ github.event.inputs.target_url }}
+          ENDPOINT: ${{ github.event.inputs.endpoint }}
         run: |
           k6 run \
-            -e BASE_URL=$BASE_URL \
+            -e BASE_URL="$BASE_URL" \
             -e SCENARIO=smoke \
             -e MAX_VUS=5 \
+            -e ENDPOINT="$ENDPOINT" \
             k6-load-test.js
 
   load-test:
