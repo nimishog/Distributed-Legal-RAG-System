@@ -34,8 +34,8 @@ Vercel SPA ──HTTPS──▶ Lambda Function URL
 | Function | Memory | Warm latency | Concurrency at 2,000 req/s |
 |---|---|---|---|
 | gateway | 1024 MB | ~60–80 ms (embed ~15, router ~35, DynamoDB ~10) | ~160 |
-| router | 256 MB | ~30–40 ms | ~80 |
-| shard ×3 | 512 MB | ~5–10 ms | ~20 each |
+| router | 256 MB | ~30–40 ms est. (measured p50 14 ms) | ~80 |
+| shard ×3 | 512 MB | ~5–10 ms est. (measured p50 2 ms) | ~20 each |
 
 These figures assume `LLM_MODE=mock` and requests that miss the cache. With
 the real LLM, each request holds its gateway instance for 1–3 s. Real traffic
@@ -80,16 +80,21 @@ region **ap-south-1**.
 - **Follow-up:** run `make aws-quota` until the request shows `APPROVED` and
   the limit has changed.
 
-**While you wait, test at what you have.** With no reservation, the whole
-limit is usable. Maximum throughput is roughly `limit ÷ 0.17 s`, where 0.17 s
-is the concurrency-seconds one question uses across all 5 functions. Aim for
-about 70 % of that to leave room for latency spikes. For example:
+**The invocation-rate limit binds first.** Lambda also caps invocations
+at **10 × the concurrency quota per second**, account-wide. One question is 5
+invocations (gateway, router, 3 shards), so the ceiling is
+`quota × 10 ÷ 5 = quota × 2` questions/s, whatever the concurrency. On
+2026-12-15, with a quota of 400, prod served ~850 req/s at a peak concurrency
+of only 242 (see the README's "Load test on AWS"). Concurrency-seconds per
+question are ~0.13 (gateway ~107 ms, router ~14 ms, shards ~2 ms each), so
+concurrency becomes the limit only at much higher quotas.
 
-| Quota | Gateway reservation | Max steady load to test |
-|---|---|---|
-| 10 (new-account default) | 0 (none) | ~40 req/s (`TARGET_RPS=40`) |
-| 400 | 0 or ≤ 300 | ~1,500 req/s |
-| 1,000 | 500 (`make deploy-loadtest`) | 2,000 req/s with headroom |
+| Quota | Gateway reservation | Ceiling (rate limit) | Max steady load to test |
+|---|---|---|---|
+| 10 (new-account default) | 0 (none) | ~20 req/s | ~15 req/s (`TARGET_RPS=15`) |
+| 400 | 0 or ≤ 300 | ~800 req/s (measured ~850) | ~700 req/s |
+| 1,000 | 500 (`make deploy-loadtest`) | ~2,000 req/s | 2,000 req/s, no headroom |
+| 1,500+ | 500 | ~3,000 req/s | 2,000 req/s with headroom |
 
 **Reservations need headroom.** `GatewayReservedConcurrency` reserves
 capacity for the gateway and also caps it. AWS rejects a reservation that
