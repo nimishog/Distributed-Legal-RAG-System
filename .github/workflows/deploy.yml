@@ -135,6 +135,13 @@ jobs:
               --output text 2>/dev/null || true)
           if [ -z "$CORPUS_VERSION" ] || [ "$CORPUS_VERSION" = "None" ]; then CORPUS_VERSION=none; fi
 
+          # sam deploy rejects an override with an empty value ("BudgetEmail="),
+          # so optional parameters are passed only when set; the template
+          # defaults them to "".
+          OPTIONAL=()
+          [ -n "$LLM_BASE_URL" ] && OPTIONAL+=(LlmBaseUrl="$LLM_BASE_URL")
+          [ -n "${BUDGET_EMAIL:-}" ] && OPTIONAL+=(BudgetEmail="$BUDGET_EMAIL")
+
           sam deploy \
             --template-file infra/template.yaml \
             --stack-name "$STACK" \
@@ -150,11 +157,10 @@ jobs:
               CorpusVersion="$CORPUS_VERSION" \
               LlmMode="$LLM_MODE" \
               LlmModel="$LLM_MODEL" \
-              LlmBaseUrl="$LLM_BASE_URL" \
               AnswerCache="$ANSWER_CACHE" \
               CorsOrigin="$CORS_ORIGIN" \
               GatewayReservedConcurrency="$GATEWAY_CONCURRENCY" \
-              BudgetEmail="${BUDGET_EMAIL:-}"
+              "${OPTIONAL[@]}"
 
       - name: Smoke test
         run: |
