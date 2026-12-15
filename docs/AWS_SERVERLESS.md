@@ -144,8 +144,8 @@ set a monthly spending limit with the LLM provider.
 ## Deploy
 
 * **prod.** Every push to `main` runs `Tests`. Only when it succeeds,
-  `Deploy (serverless)` builds both images, pushes them to ECR and runs
-  `sam deploy`.
+  `Deploy (serverless)` builds both images, pushes them to ECR and deploys
+  the SAM template with `aws cloudformation deploy`.
 * **loadtest.** This is an isolated copy with the mock LLM and a higher
   concurrency cap. It costs nothing while idle:
   ```bash

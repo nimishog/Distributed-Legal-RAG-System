@@ -112,11 +112,6 @@ jobs:
           cache-from: type=gha,scope=cpp
           cache-to: type=gha,mode=max,scope=cpp
 
-      - name: Set up AWS SAM
-        uses: aws-actions/setup-sam@v2
-        with:
-          use-installer: true
-
       - name: Deploy stack
         env:
           BUDGET_EMAIL: ${{ secrets.BUDGET_EMAIL }}
@@ -135,19 +130,21 @@ jobs:
               --output text 2>/dev/null || true)
           if [ -z "$CORPUS_VERSION" ] || [ "$CORPUS_VERSION" = "None" ]; then CORPUS_VERSION=none; fi
 
-          # sam deploy rejects an override with an empty value ("BudgetEmail="),
-          # so optional parameters are passed only when set; the template
-          # defaults them to "".
+          # Optional parameters are passed only when set (the template
+          # defaults them to ""); an empty override is rejected by some CLIs.
           OPTIONAL=()
           [ -n "$LLM_BASE_URL" ] && OPTIONAL+=(LlmBaseUrl="$LLM_BASE_URL")
           [ -n "${BUDGET_EMAIL:-}" ] && OPTIONAL+=(BudgetEmail="$BUDGET_EMAIL")
 
-          sam deploy \
+          # CloudFormation expands the SAM transform server-side. `sam deploy`
+          # is not used: it demands --image-repositories even though every
+          # function's ImageUri is already a full ECR URI, and the template
+          # has no local artifacts to package.
+          aws cloudformation deploy \
             --template-file infra/template.yaml \
             --stack-name "$STACK" \
             --region "$AWS_REGION" \
-            --capabilities CAPABILITY_IAM \
-            --no-confirm-changeset \
+            --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
             --no-fail-on-empty-changeset \
             --parameter-overrides \
               Stage="$STAGE" \
