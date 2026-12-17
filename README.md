@@ -10,10 +10,10 @@ in two modes:
 | **Local** (development) | `docker-compose` | Length-prefixed JSON over TCP | PostgreSQL 16 + pgvector (one per shard) |
 
 The production design targets **10,000 users each sending one query every
-5 seconds (2,000 req/s)**. When idle it costs nothing beyond storage. On the
-current Lambda quota it has been measured at **~850 req/s of retrieval**
-([load test on AWS](#load-test-on-aws-measured)). See
-[docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md).
+5 seconds (2,000 req/s)**, and has been **measured sustaining 2,000 req/s of
+retrieval on AWS** in both search topologies, with **0 errors** in the
+merged one ([load test on AWS](#load-test-on-aws-measured)). When idle it
+costs nothing beyond storage. See [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md).
 
 - **Frontend (Vercel):** https://distributed-legal-rag.vercel.app
 - **Corpus:** [isaacus/legal-rag-bench](https://huggingface.co/datasets/isaacus/legal-rag-bench):
@@ -51,6 +51,22 @@ React SPA (Vercel) ──HTTPS──▶ Lambda Function URL (CORS, reserved-conc
                        merge: dedupe by id, top-k, `partial` if ≥ RF shards failed
     OpenAI gpt-4o-mini, or Gemma 4 via the Gemini API (or LLM_MODE=mock)
 ```
+
+The search tier has two topologies, selected by the `SearchTopology` stack
+parameter (repository variable `SEARCH_TOPOLOGY`):
+
+| | `fanout` (default, shown above) | `merged` |
+|---|---|---|
+| Layout | router Lambda invokes 3 shard Lambdas in parallel | one C++ search Lambda holds all 3 shards and searches them in parallel threads |
+| Lambda invocations per question | 5 | 2 |
+| Throughput ceiling (Lambda allows 10 × quota invocations/s) | 2 × quota req/s | 5 × quota req/s |
+| A failed shard | isolated: replicas on the other shards cover it | only if its snapshot failed to load; a crash takes out all 3 |
+| Fits when | shards are large or need independent scaling | the corpus fits in one Lambda (here: 45 MB of snapshots) |
+
+Both use the same consistent-hash snapshots and the same C++ scatter-gather
+and merge code (`route_request`); only the transport differs (`lambda:Invoke`
+vs in-process calls). `make serverless-merged-check` runs both locally and
+requires identical results.
 
 ### Local (docker-compose)
 
@@ -141,33 +157,40 @@ first. Details: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### Load test on AWS (measured)
 
-Run on 2026-12-15 against the production stack (`d09f432`) with
-[`load-test.yml`](.github/workflows/load-test.yml): k6 on a GitHub-hosted
-runner in the US, the `users_10k` scenario retrieving from `/api/search`
-(embedding + sharded C++ search, no LLM), unique questions so the cache is
-never hit. It warmed up for 2 min, ramped for 5 min, held **1,500 req/s offered**
-for 10 min, then ramped down: 1.23M requests in total.
-[Run log](https://github.com/nimishog/Distributed-Legal-RAG-System/actions/runs/49670786413).
+All runs use [`load-test.yml`](.github/workflows/load-test.yml): k6 on a
+GitHub-hosted runner in the US against the production stack in Mumbai, the
+`users_10k` scenario on `/api/search` (embedding + sharded C++ search, no
+LLM), with unique questions so the cache never answers. Each run warms up for
+2 min, ramps for 5 min, holds the target for 10 min, then ramps down.
 
-| Steady phase (10 min) | Result |
-|---|---|
-| Offered load | 1,500 req/s (900,000 requests) |
-| **Served successfully** | **~850 req/s** (509,280 requests, 0 empty results) |
-| Rejected | 43 %: HTTP 429 from Lambda, plus fast 503s once the gateway's circuit breaker opened |
-| Client latency, successful requests | p50 320 ms · p95 390 ms · p99 414 ms (~200 ms of it is the US → Mumbai round trip) |
-| Gateway Lambda duration | p50 107 ms · p95 179 ms |
-| Query embedding (ONNX) | p50 63 ms · p95 88 ms |
-| Sharded search (router → 3 shards) | p50 38 ms · p95 107 ms; router Lambda p50 14 ms, shard Lambda p50 2 ms |
-| Load generator | 465 of 2,000 VUs used, no dropped iterations, so the runner was not the bottleneck |
+**2,000 req/s (10,000 users × 1 query / 5 s), Lambda quota 1,000, 2026-12-17** (`9affa1c`):
 
-**What limited it:** Lambda's invocation rate, not concurrency. Peak concurrency was 242
-of the account's 400. Lambda also caps invocations at 10 × the concurrency
-quota per second (4,000/s here). Each question invokes 5 functions (gateway,
-router, 3 shards), so the ceiling is ~800 questions/s, matching what was
-measured. The rejected requests failed fast instead of queueing, so the
-latency of the requests that were served stayed flat. Reaching 2,000 req/s needs a quota of
-at least 1,000 (an increase is pending). Batching the 3 shard calls into one
-invocation would raise the ceiling further.
+| Steady phase (10 min, 1.2M requests) | `fanout`: router + 3 shard Lambdas | `merged`: one search Lambda |
+|---|---|---|
+| Throughput held | **2,000 req/s** | **2,000 req/s** |
+| Errors | 0.12 % (1,493 throttled by Lambda) | **0** |
+| Client latency (includes ~230 ms US → Mumbai round trip) | p50 348 ms · p95 376 ms · p99 395 ms | p50 337 ms · p95 372 ms · p99 377 ms |
+| Sharded search, as seen by the gateway | p50 38 ms · p95 52 ms | **p50 20 ms · p95 38 ms** |
+| Query embedding (ONNX) | p50 62 ms · p95 89 ms | p50 71 ms · p95 91 ms |
+| Gateway Lambda duration | p50 107 ms · p95 140 ms | p50 97 ms · p95 134 ms |
+| Router / search Lambda duration | p50 17 ms (shard Lambdas p50 2 ms) | p50 4.5 ms |
+| Lambda invocations (whole run) | 8.1M | **3.3M (−60 %)** |
+| Peak concurrent executions | 487 | **316 (−35 %)** |
+| Throughput ceiling at this quota | ~2,000 req/s: running at its limit | ~5,000 req/s: 2.5× headroom |
+| Runs | [log](https://github.com/nimishog/Distributed-Legal-RAG-System/actions/runs/50064448820) | [log](https://github.com/nimishog/Distributed-Legal-RAG-System/actions/runs/50069267717) |
+
+The load generator used at most 717 VUs and dropped no iterations, so it was
+not the bottleneck. Production runs `fanout`, which keeps each shard's
+failures isolated; `merged` is one deploy away (`SEARCH_TOPOLOGY=merged`).
+
+**Earlier run: 1,500 req/s offered, quota 400, 2026-12-15** (`d09f432`,
+`fanout`, [log](https://github.com/nimishog/Distributed-Legal-RAG-System/actions/runs/49670786413)).
+It served **~850 req/s**; 43 % of requests were rejected (HTTP 429, then fast
+503s from the gateway's circuit breaker). Peak concurrency was only 242 of
+400: the limit was Lambda's invocation rate (10 × quota = 4,000/s ÷ 5
+invocations per question ≈ 800 req/s). That finding led to the quota
+increase and the `merged` topology above. Rejected requests failed fast, so
+the latency of served requests stayed flat (p95 390 ms).
 
 ### Serverless parity check (local)
 
@@ -320,7 +343,7 @@ Covered in [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md):
 - the one-time bootstrap (Lambda concurrency quota, ECR, GitHub OIDC role, SSM key);
 - CI deploys (after tests pass on `main`);
 - corpus publishing (`ingest.yml`);
-- load testing (the [measured result](#load-test-on-aws-measured), and the isolated `loadtest` stack);
+- load testing (the [measured results](#load-test-on-aws-measured), switching `SEARCH_TOPOLOGY`, and the isolated `loadtest` stack);
 - cost guardrails and teardown.
 
 ## Cost (ap-south-1, approximate)
@@ -330,7 +353,8 @@ Covered in [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md):
 | Idle | **$0 compute.** Storage (S3, DynamoDB, ECR, 7-day logs) ≈ $1–3/yr |
 | Low traffic (≤ ~200k questions/month) | Within the Lambda always-free tier → ≈ $5–20/yr, plus LLM API usage (OpenAI, or the Gemini API for Gemma) |
 | One 15-minute 2,000 req/s load test (mock LLM) | ≈ $5 |
-| The measured 19-minute run above (1.2M requests, ~775k served) | ≈ $2–3 (throttled requests are not billed) |
+| One measured 19-minute 2,000 req/s run (1.6M requests) | ≈ $4–5 `fanout`, ≈ $3–4 `merged` (fewer invocations) |
+| The 2026-12-15 1,500 req/s run (1.2M requests, ~775k served) | ≈ $2–3 (throttled requests are not billed) |
 
 ## Monitoring (local)
 

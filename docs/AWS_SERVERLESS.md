@@ -81,20 +81,26 @@ region **ap-south-1**.
   the limit has changed.
 
 **The invocation-rate limit binds first.** Lambda also caps invocations
-at **10 × the concurrency quota per second**, account-wide. One question is 5
-invocations (gateway, router, 3 shards), so the ceiling is
-`quota × 10 ÷ 5 = quota × 2` questions/s, whatever the concurrency. On
-2026-12-15, with a quota of 400, prod served ~850 req/s at a peak concurrency
-of only 242 (see the README's "Load test on AWS"). Concurrency-seconds per
-question are ~0.13 (gateway ~107 ms, router ~14 ms, shards ~2 ms each), so
-concurrency becomes the limit only at much higher quotas.
+at **10 × the concurrency quota per second**, account-wide. The ceiling is
+therefore `quota × 10 ÷ invocations per question`, whatever the concurrency:
 
-| Quota | Gateway reservation | Ceiling (rate limit) | Max steady load to test |
-|---|---|---|---|
-| 10 (new-account default) | 0 (none) | ~20 req/s | ~15 req/s (`TARGET_RPS=15`) |
-| 400 | 0 or ≤ 300 | ~800 req/s (measured ~850) | ~700 req/s |
-| 1,000 | 500 (`make deploy-loadtest`) | ~2,000 req/s | 2,000 req/s, no headroom |
-| 1,500+ | 500 | ~3,000 req/s | 2,000 req/s with headroom |
+* `fanout` (gateway, router, 3 shards): 5 invocations, so `quota × 2` req/s.
+* `merged` (gateway, search Lambda holding all shards): 2 invocations, so
+  `quota × 5` req/s.
+
+Concurrency-seconds per question are ~0.10–0.13 (gateway ~100 ms, router or
+search ~5–17 ms, shards ~2 ms), so concurrency becomes the limit only at much
+higher quotas. Measured (see the README's "Load test on AWS"):
+
+* **Quota 400, `fanout`:** served ~850 req/s at a peak concurrency of only 242.
+* **Quota 1,000, 2,000 req/s:** `fanout` held it with 0.12 % throttled (its
+  ceiling); `merged` held it with 0 errors and a peak concurrency of 316.
+
+| Quota | Gateway reservation | Ceiling `fanout` | Ceiling `merged` | Max steady load to test |
+|---|---|---|---|---|
+| 10 (new-account default) | 0 (none) | ~20 req/s | ~50 req/s | ~15 / ~40 req/s |
+| 400 | 0 or ≤ 300 | ~800 req/s (measured ~850) | ~2,000 req/s | ~700 / ~1,500 req/s |
+| 1,000 | 0, or ≤ 900 | ~2,000 req/s (measured: 2,000 at 0.12 % throttled) | ~5,000 req/s (measured: 2,000 at 0 errors) | 2,000 req/s |
 
 **Reservations need headroom.** `GatewayReservedConcurrency` reserves
 capacity for the gateway and also caps it. AWS rejects a reservation that
@@ -151,6 +157,14 @@ set a monthly spending limit with the LLM provider.
 * **prod.** Every push to `main` runs `Tests`. Only when it succeeds,
   `Deploy (serverless)` builds both images, pushes them to ECR and deploys
   the SAM template with `aws cloudformation deploy`.
+* **Search topology.** Prod runs `fanout`. To switch (each is one deploy,
+  ~2 min; nothing else changes, so it can be flipped back the same way):
+  ```bash
+  gh variable set SEARCH_TOPOLOGY --body merged   # or fanout
+  gh workflow run deploy.yml                      # or -f search_topology=merged for one deploy
+  ```
+  Check with `aws lambda invoke --function-name legal-rag-prod-router --payload '{"op":"health"}' …`:
+  shard names are `local:0..2` in `merged`, function names in `fanout`.
 * **loadtest.** This is an isolated copy with the mock LLM and a higher
   concurrency cap. It costs nothing while idle:
   ```bash
