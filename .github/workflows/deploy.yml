@@ -27,6 +27,11 @@ on:
         type: choice
         options: ["on", "off"]
         default: "on"
+      search_topology:
+        description: "fanout = router + 3 shard Lambdas (5 invocations/question); merged = one search Lambda holding all shards (2). Empty = repository variable SEARCH_TOPOLOGY, else fanout"
+        type: choice
+        options: ["", fanout, merged]
+        default: ""
 
 permissions:
   id-token: write   # GitHub OIDC -> AWS role, no stored AWS keys
@@ -59,6 +64,8 @@ jobs:
       # quota set the repository variable PROD_GATEWAY_CONCURRENCY to 0.
       GATEWAY_CONCURRENCY: ${{ github.event.inputs.gateway_reserved_concurrency || ((github.event.inputs.stage || 'prod') == 'prod' && (vars.PROD_GATEWAY_CONCURRENCY || '10')) || '0' }}
       ANSWER_CACHE: ${{ github.event.inputs.answer_cache || 'on' }}
+      # Pushes to main keep the repository variable's topology.
+      SEARCH_TOPOLOGY: ${{ github.event.inputs.search_topology || vars.SEARCH_TOPOLOGY || 'fanout' }}
       IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - name: Checkout
@@ -157,6 +164,7 @@ jobs:
               AnswerCache="$ANSWER_CACHE" \
               CorsOrigin="$CORS_ORIGIN" \
               GatewayReservedConcurrency="$GATEWAY_CONCURRENCY" \
+              SearchTopology="$SEARCH_TOPOLOGY" \
               "${OPTIONAL[@]}"
 
       - name: Smoke test

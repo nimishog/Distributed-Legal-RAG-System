@@ -127,3 +127,17 @@ std::string ShardService::handle(const std::string& raw_request) {
     }
     return handle_request(raw_request, *storage_);
 }
+
+void LocalShards::add(const std::string& id, std::unique_ptr<ShardService> service) {
+    names_.push_back("local:" + id);
+    services_.push_back(std::move(service));
+}
+
+InvokeFn LocalShards::invoker() const {
+    return [this](const std::string& function_name, const std::string& payload) -> std::optional<std::string> {
+        for (size_t i = 0; i < names_.size(); ++i) {
+            if (names_[i] == function_name) return services_[i]->handle(payload);
+        }
+        return std::nullopt;
+    };
+}

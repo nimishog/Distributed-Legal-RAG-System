@@ -434,6 +434,19 @@ services:
     ports:
       - "9001:8080"
     depends_on: [lambda_shard_0, lambda_shard_1, lambda_shard_2]
+  # Merged topology (SearchTopology=merged): one function holding all 3
+  # shards. Compare with lambda_router: `make serverless-merged-check`.
+  lambda_search:
+    image: legal-rag-cpp-serverless:local
+    profiles: ["serverless"]
+    environment:
+      ROLE: search
+      LOCAL_SHARDS: "0,1,2"
+      SNAPSHOT_DIR: /snapshots
+    volumes:
+      - ./data_ingestion/data/shards:/snapshots:ro
+    ports:
+      - "9002:8080"
   api_gateway_serverless:
     build:
       context: .

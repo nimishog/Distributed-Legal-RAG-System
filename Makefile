@@ -4,7 +4,7 @@
 # ==========================================
 
 .PHONY: help build up down logs test test-cpp test-py test-frontend ingest health prometheus grafana clean prune \
-        shards build-serverless serverless-up serverless-health sam-validate deploy-loadtest load-test-10k eval \
+        shards build-serverless serverless-up serverless-health serverless-merged-check sam-validate deploy-loadtest load-test-10k eval \
         aws-quota aws-quota-request bench-up bench-down bench-local bench-ingest
 
 # Default target
@@ -213,6 +213,12 @@ serverless-up:
 serverless-health:
 	@curl -s -XPOST localhost:9001/2015-03-31/functions/function/invocations -d '{"op":"health"}'; echo
 	@curl -s localhost:8001/health; echo
+
+# Same searches through the fan-out router (:9001) and the merged search
+# function (:9002); the results must be identical.
+serverless-merged-check:
+	$(DOCKER_COMPOSE) -f $(COMPOSE_FILE) --profile serverless up -d lambda_shard_0 lambda_shard_1 lambda_shard_2 lambda_router lambda_search
+	python3 scripts/compare_topologies.py http://localhost:9001 http://localhost:9002
 
 sam-validate:
 	sam validate --lint -t infra/template.yaml

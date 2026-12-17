@@ -1,15 +1,21 @@
 // Lambda entrypoint for the serverless C++ tier.
 //
-// One binary, two roles (env ROLE):
+// One binary, three roles (env ROLE):
 //   ROLE=shard   SHARD_ID=<n>
-//                Loads its snapshot at init from SNAPSHOT_PATH (local file,
-//                used for local testing) or s3://CORPUS_BUCKET/CORPUS_PREFIX
-//                shard-<n>.bin, then serves search/health from memory.
+//                Loads its snapshot at init from SNAPSHOT_PATH (local file),
+//                SNAPSHOT_DIR/shard-<n>.bin (local testing), or
+//                s3://CORPUS_BUCKET/CORPUS_PREFIX shard-<n>.bin, then serves
+//                search/health from memory.
 //   ROLE=router  SHARD_FUNCTIONS=fn0,fn1,fn2
 //                Scatter-gathers search requests across the shard functions
 //                with synchronous lambda:Invoke calls. An entry of the form
 //                http://host:port targets a Runtime Interface Emulator
 //                instead (local parity testing with docker-compose).
+//   ROLE=search  LOCAL_SHARDS=0,1,2
+//                Merged topology: loads every listed shard snapshot into this
+//                one function and scatter-gathers across them in threads, with
+//                the router's own merge code. 2 invocations per question
+//                instead of 5 (see SearchTopology in infra/template.yaml).
 //
 // The request/response JSON is the same protocol the TCP router and database
 // nodes speak, so the API gateway is agnostic to the deployment mode.
@@ -47,10 +53,12 @@ std::string region() {
     return env("AWS_REGION", "ap-south-1");
 }
 
-std::unique_ptr<InMemoryStorage> load_snapshot() {
+std::unique_ptr<InMemoryStorage> load_snapshot(const std::string& shard_id) {
     const auto started = std::chrono::steady_clock::now();
-    const std::string shard_id = env("SHARD_ID", "0");
-    const std::string local_path = env("SNAPSHOT_PATH");
+    std::string local_path = env("SNAPSHOT_PATH");
+    if (local_path.empty() && !env("SNAPSHOT_DIR").empty()) {
+        local_path = env("SNAPSHOT_DIR") + "/shard-" + shard_id + ".bin";
+    }
 
     Snapshot snapshot;
     std::string source;
@@ -78,16 +86,25 @@ std::unique_ptr<InMemoryStorage> load_snapshot() {
     return storage;
 }
 
-int run_shard() {
-    std::unique_ptr<ShardService> service;
+// Keep serving after a failed load so the router sees an explicit unhealthy
+// shard rather than a crash loop; the error is in the logs and in each response.
+std::unique_ptr<ShardService> make_shard_service(const std::string& shard_id) {
     try {
-        service = std::make_unique<ShardService>(load_snapshot());
+        return std::make_unique<ShardService>(load_snapshot(shard_id));
     } catch (const std::exception& e) {
-        // Keep serving so the router sees an explicit unhealthy shard rather
-        // than a crash loop; the error is in the logs and in each response.
-        std::cerr << "[ERROR] snapshot load failed: " << e.what() << std::endl;
-        service = std::make_unique<ShardService>(std::string(e.what()));
+        std::cerr << "[ERROR] shard " << shard_id << " snapshot load failed: " << e.what() << std::endl;
+        return std::make_unique<ShardService>(std::string(e.what()));
     }
+}
+
+size_t replication_factor() {
+    // Must match the --replication the snapshots were built with
+    // (shard_builder default: 2); it decides when a search is `partial`.
+    return static_cast<size_t>(std::max(1L, env_long("REPLICATION_FACTOR", 2)));
+}
+
+int run_shard() {
+    auto service = make_shard_service(env("SHARD_ID", "0"));
     aws::lambda_runtime::run_handler([&service](const invocation_request& req) {
         return invocation_response::success(service->handle(req.payload), "application/json");
     });
@@ -100,9 +117,7 @@ int run_router() {
         std::cerr << "[ERROR] SHARD_FUNCTIONS is empty" << std::endl;
     }
     const long timeout_ms = env_long("SHARD_TIMEOUT_MS", 2000);
-    // Must match the --replication the snapshots were built with
-    // (shard_builder default: 2); it decides when a search is `partial`.
-    const size_t replication = static_cast<size_t>(std::max(1L, env_long("REPLICATION_FACTOR", 2)));
+    const size_t replication = replication_factor();
     // No retries: a slow or failed shard is reported as `partial` by the
     // merge step instead of multiplying tail latency. Handles are pooled, so
     // connections to the Lambda endpoint stay warm across requests.
@@ -125,6 +140,20 @@ int run_router() {
     return 0;
 }
 
+int run_search() {
+    const auto shard_ids = split_csv(env("LOCAL_SHARDS", "0,1,2"));
+    LocalShards shards;
+    for (const auto& id : shard_ids) shards.add(id, make_shard_service(id));
+    const InvokeFn invoke = shards.invoker();
+    const size_t replication = replication_factor();
+
+    aws::lambda_runtime::run_handler([&](const invocation_request& req) {
+        return invocation_response::success(route_request(req.payload, shards.names(), invoke, replication),
+                                            "application/json");
+    });
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -136,8 +165,10 @@ int main() {
             rc = run_shard();
         } else if (role == "router") {
             rc = run_router();
+        } else if (role == "search") {
+            rc = run_search();
         } else {
-            std::cerr << "[ERROR] ROLE must be 'shard' or 'router', got '" << role << "'" << std::endl;
+            std::cerr << "[ERROR] ROLE must be 'shard', 'router' or 'search', got '" << role << "'" << std::endl;
         }
     }
     return rc;

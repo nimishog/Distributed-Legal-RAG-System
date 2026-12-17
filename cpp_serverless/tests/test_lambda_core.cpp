@@ -135,6 +135,44 @@ TEST(ShardServiceTest, LoadFailureIsExplicit) {
     EXPECT_NE(out["message"].get<std::string>().find("no such key"), std::string::npos);
 }
 
+// Merged topology: the same shards held in-process by LocalShards must give
+// exactly what the fan-out router gives over its invoke transport.
+LocalShards local_cluster(bool shard1_broken = false) {
+    LocalShards shards;
+    shards.add("0", std::make_unique<ShardService>(storage_with({{A, {1, 0, 0, 0}}, {C, {0, 0, 1, 0}}})));
+    shards.add("1", shard1_broken ? std::make_unique<ShardService>(std::string("load failed"))
+                                  : std::make_unique<ShardService>(storage_with({{A, {1, 0, 0, 0}}, {B, {0, 1, 0, 0}}})));
+    shards.add("2", std::make_unique<ShardService>(storage_with({{B, {0, 1, 0, 0}}, {C, {0, 0, 1, 0}}})));
+    return shards;
+}
+
+TEST(LocalShardsTest, MatchesFanOutRouter) {
+    FakeCluster cluster;
+    const LocalShards shards = local_cluster();
+    EXPECT_EQ(shards.names(), (std::vector<std::string>{"local:0", "local:1", "local:2"}));
+    for (const auto& q : {std::vector<float>{1, 0.2f, 0.1f, 0}, std::vector<float>{0, 1, 1, 0}}) {
+        const auto remote = json::parse(route_request(search(q, 3), SHARDS, cluster.invoker()));
+        const auto local = json::parse(route_request(search(q, 3), shards.names(), shards.invoker()));
+        EXPECT_EQ(local["results"], remote["results"]);
+        EXPECT_EQ(local["partial"], false);
+    }
+}
+
+TEST(LocalShardsTest, BrokenShardIsCoveredByReplicas) {
+    const LocalShards shards = local_cluster(/*shard1_broken=*/true);
+    const auto out = json::parse(route_request(search({1, 1, 1, 0}, 10), shards.names(), shards.invoker()));
+    ASSERT_EQ(out["status"], "ok");
+    EXPECT_EQ(out["results"].size(), 3u);
+    const auto health = json::parse(route_request(R"({"op":"health"})", shards.names(), shards.invoker()));
+    EXPECT_EQ(health["partial"], true);
+    EXPECT_EQ(health["shards"][1]["healthy"], false);
+}
+
+TEST(LocalShardsTest, UnknownNameFails) {
+    const LocalShards shards = local_cluster();
+    EXPECT_FALSE(shards.invoker()("local:9", R"({"op":"health"})").has_value());
+}
+
 TEST(SplitCsvTest, TrimsAndDropsEmpty) {
     EXPECT_EQ(split_csv(" a, b ,,c "), (std::vector<std::string>{"a", "b", "c"}));
     EXPECT_TRUE(split_csv("").empty());

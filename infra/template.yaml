@@ -3,7 +3,8 @@ Transform: AWS::Serverless-2016-10-31
 Description: >
   Distributed Legal RAG - serverless, scale-to-zero deployment.
   Function URL -> gateway Lambda (FastAPI + ONNX embeddings + answer cache)
-  -> router Lambda (C++) -> 3 shard Lambdas (C++, in-memory snapshots from S3).
+  -> router Lambda (C++) -> 3 shard Lambdas (C++, in-memory snapshots from S3),
+  or with SearchTopology=merged one C++ search Lambda holding all 3 shards.
   Nothing here bills while idle except storage (S3, DynamoDB, ECR, logs).
 
 Parameters:
@@ -66,6 +67,19 @@ Parameters:
       leave the account's minimum unreserved concurrency (100 on a standard
       account) for the router and shards, so it only works once the quota is
       raised -- e.g. 500 needs a quota of at least 600 (`make aws-quota`).
+  SearchTopology:
+    Type: String
+    AllowedValues: [fanout, merged]
+    Default: fanout
+    Description: >
+      fanout: the router Lambda invokes the 3 shard Lambdas in parallel
+      (5 invocations per question). merged: the same function loads all 3
+      shard snapshots and scatter-gathers across them in threads with the
+      same merge code (2 invocations per question). Lambda caps invocations
+      at 10 x the concurrency quota per second, so merged raises the
+      throughput ceiling 2.5x; fanout keeps shard failures isolated. The
+      shard functions stay deployed (idle cost $0) so switching back is a
+      parameter change.
   BudgetEmail:
     Type: String
     Default: ""
@@ -77,6 +91,7 @@ Parameters:
 Conditions:
   IsProd: !Equals [!Ref Stage, prod]
   ReserveGatewayConcurrency: !Not [!Equals [!Ref GatewayReservedConcurrency, 0]]
+  IsMerged: !Equals [!Ref SearchTopology, merged]
   CreateBudget: !And
     - !Condition IsProd
     - !Not [!Equals [!Ref BudgetEmail, ""]]
@@ -202,14 +217,23 @@ Resources:
       PackageType: Image
       FunctionName: !Sub legal-rag-${Stage}-router
       ImageUri: !Sub ${CppImageRepo}:${ImageTag}
-      MemorySize: 256
-      Timeout: 5
+      # merged: searches 3 shards itself, so it gets more CPU (Lambda CPU
+      # scales with memory) and loads the snapshots at init.
+      MemorySize: !If [IsMerged, 1024, 256]
+      Timeout: !If [IsMerged, 10, 5]
       Environment:
         Variables:
-          ROLE: router
+          ROLE: !If [IsMerged, search, router]
           SHARD_FUNCTIONS: !Join [",", [!Ref Shard0Function, !Ref Shard1Function, !Ref Shard2Function]]
           SHARD_TIMEOUT_MS: "2000"
+          LOCAL_SHARDS: "0,1,2"
+          CORPUS_BUCKET: !Ref CorpusBucket
+          CORPUS_PREFIX: !Sub corpus/${CorpusVersion}/
       Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub ${CorpusBucket.Arn}/corpus/*
         - LambdaInvokePolicy:
             FunctionName: !Ref Shard0Function
         - LambdaInvokePolicy:

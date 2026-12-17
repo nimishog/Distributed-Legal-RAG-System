@@ -45,6 +45,26 @@ private:
     std::string load_error_;
 };
 
+// Merged topology (ROLE=search): every shard is held in this process, and
+// route_request reaches them through an in-process InvokeFn instead of
+// lambda:Invoke. Scatter-gather, merge, replication and `partial` handling
+// are the same code as the fan-out router; only the transport differs. One
+// question then costs 2 Lambda invocations (gateway + search) instead of 5.
+class LocalShards {
+public:
+    // Adds a shard named "local:<id>".
+    void add(const std::string& id, std::unique_ptr<ShardService> service);
+
+    const std::vector<std::string>& names() const { return names_; }
+    // Valid while this object lives. Shards are only read after startup, so
+    // the parallel fan-out can call different shards concurrently.
+    InvokeFn invoker() const;
+
+private:
+    std::vector<std::string> names_;
+    std::vector<std::unique_ptr<ShardService>> services_;
+};
+
 // Split "a,b, c" into {"a","b","c"}, dropping empty entries.
 std::vector<std::string> split_csv(const std::string& csv);
 
