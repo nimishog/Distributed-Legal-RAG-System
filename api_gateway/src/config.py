@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     )
     # cpu | cuda (cuda needs the GPU image, api_gateway/Dockerfile.gpu).
     embedding_device: str = Field(default="cpu", alias="EMBEDDING_DEVICE")
+    # /api/ask only: hyde = the LLM writes a hypothetical answering passage
+    # that is searched together with the question (+1 short LLM call);
+    # none = search the question alone. /api/search never expands.
+    query_expansion: str = Field(default="hyde", alias="QUERY_EXPANSION")
     # Micro-batch concurrent query embeddings (see services/embedding_batcher.py).
     embedding_batching: str = Field(default="off", alias="EMBEDDING_BATCHING")  # on | off
     embedding_max_batch: int = Field(default=32, alias="EMBEDDING_MAX_BATCH")

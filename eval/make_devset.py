@@ -10,8 +10,10 @@ answer.
 Check that the dev set is a fair proxy before trusting it: the baseline
 (MiniLM, production chunks) should score roughly the same on dev as on test.
 
-Usage (needs OPENAI_API_KEY in the environment or in .env):
+Usage (needs OPENAI_API_KEY in the environment or in .env; LLM_BASE_URL
+selects an OpenAI-compatible provider, e.g. the Gemini API for Gemma):
   eval/.venv/bin/python eval/make_devset.py --n 300
+  eval/.venv/bin/python eval/make_devset.py --n 300 --model gemma-4-26b-a4b-it
 """
 
 from __future__ import annotations
@@ -55,17 +57,55 @@ Rules:
 Reply with JSON: {{"question": "..."}}"""
 
 
-def load_api_key() -> str:
-    key = os.environ.get("OPENAI_API_KEY", "")
-    if not key:
+def env_setting(name: str) -> str:
+    """From the environment, else from the repository's .env file."""
+    value = os.environ.get(name, "")
+    if not value:
         env = ROOT / ".env"
         if env.exists():
             for line in env.read_text().splitlines():
-                if line.startswith("OPENAI_API_KEY="):
-                    key = line.split("=", 1)[1].strip().strip('"').strip("'")
+                if line.startswith(name + "="):
+                    value = line.split("=", 1)[1].strip().strip('"').strip("'")
+    return value
+
+
+def load_api_key() -> str:
+    key = env_setting("OPENAI_API_KEY")
     if not key or key.startswith("sk-your-"):
         raise SystemExit("OPENAI_API_KEY is not set (environment or .env)")
     return key
+
+
+def llm_options(model: str) -> dict:
+    """Extra chat-completion arguments. Gemma 4 thinks before answering by
+    default (10-40 s per call, with a <thought> block in the reply);
+    thinking_level "minimal" turns that off (~1 s), as in the gateway's
+    provider_extra_body. Sent only to Gemma: other providers reject it."""
+    if "gemma" in model.lower():
+        # The Gemini endpoint reads a literal "extra_body" key in the JSON
+        # body; the SDK's extra_body argument merges into the top level.
+        return {"extra_body": {"extra_body": {"google": {"thinking_config": {"thinking_level": "minimal"}}}}}
+    return {}
+
+
+def strip_thought(content: str) -> str:
+    """Drop a leading <thought>...</thought> block, if the model sent one."""
+    content = content or ""
+    end = content.find("</thought>")
+    return content[end + len("</thought>"):].strip() if end != -1 else content.strip()
+
+
+def parse_question(content: str) -> str:
+    """The question from a JSON reply; tolerates code fences and extra prose
+    (not every OpenAI-compatible model honours JSON mode)."""
+    content = strip_thought(content)
+    start, end = content.find("{"), content.rfind("}")
+    if start == -1 or end <= start:
+        return ""
+    try:
+        return str(json.loads(content[start:end + 1]).get("question", "")).strip()
+    except json.JSONDecodeError:
+        return ""
 
 
 def pick_style(rng: random.Random) -> str:
@@ -83,12 +123,13 @@ def choose_passages(docs: Sequence[dict], exclude: set, n: int, seed: int, min_w
     return rng.sample(pool, min(n, len(pool)))
 
 
-async def generate(n: int, seed: int, model: str, concurrency: int) -> List[dict]:
+async def generate(n: int, seed: int, model: str, concurrency: int,
+                   base_url: str = "", exclude_ids: Sequence[str] = ()) -> List[dict]:
     from openai import AsyncOpenAI
 
-    client = AsyncOpenAI(api_key=load_api_key(), max_retries=3, timeout=60)
+    client = AsyncOpenAI(api_key=load_api_key(), base_url=base_url or None, max_retries=6, timeout=120)
     docs = load_corpus()
-    test_answers = {q["relevant"] for q in load_queries("test")}
+    test_answers = {q["relevant"] for q in load_queries("test")} | set(exclude_ids)
     passages = choose_passages(docs, test_answers, n, seed)
     rng = random.Random(seed + 1)
     styles = [pick_style(rng) for _ in passages]
@@ -102,9 +143,9 @@ async def generate(n: int, seed: int, model: str, concurrency: int) -> List[dict
                     model=model,
                     messages=[{"role": "user", "content": prompt}],
                     temperature=0.7,
-                    response_format={"type": "json_object"},
+                    **llm_options(model),
                 )
-                question = json.loads(resp.choices[0].message.content or "{}").get("question", "").strip()
+                question = parse_question(resp.choices[0].message.content)
             except Exception as e:  # skip, do not abort the whole set
                 print(f"  passage {doc['metadata']['id']}: {e}", file=sys.stderr)
                 return None
@@ -124,9 +165,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--model", default="gpt-4o-mini")
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--out", default=str(CACHE / "devset.json"))
+    parser.add_argument("--base-url", default=env_setting("LLM_BASE_URL"),
+                        help="OpenAI-compatible endpoint (default: LLM_BASE_URL; empty = OpenAI)")
+    parser.add_argument("--exclude", default="",
+                        help="JSON file of earlier rows whose passages to skip (e.g. the dev set, "
+                             "when generating fine-tuning data)")
     args = parser.parse_args(argv)
 
-    rows = asyncio.run(generate(args.n, args.seed, args.model, args.concurrency))
+    exclude = []
+    if args.exclude:
+        exclude = [r["relevant_passage_id"] for r in json.loads(Path(args.exclude).read_text())]
+    rows = asyncio.run(generate(args.n, args.seed, args.model, args.concurrency, args.base_url, exclude))
     Path(args.out).write_text(json.dumps(rows, indent=2))
     print(f"wrote {len(rows)} questions to {args.out}")
     return 0

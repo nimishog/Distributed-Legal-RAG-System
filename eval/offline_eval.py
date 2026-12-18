@@ -277,18 +277,25 @@ class Config:
     overlap: int = 30
     bm25_weight: float = 1.0
     queries: str = "test"
+    # LLM query rewriting (eval/rewrite_queries.py): none | issue | hyde,
+    # combined with the original question by replace | concat | fuse (RRF).
+    rewrite: str = "none"
+    rewrite_combine: str = "fuse"
+    rewrite_model: str = "gemma-4-26b-a4b-it"
     extra: dict = field(default_factory=dict)
 
 
-def first_stage(cfg: Config, docs: Sequence[dict], strategy: str, questions: Sequence[str]) -> List[List[str]]:
-    """Passage ids, best first, for each question from one unit strategy."""
+def first_stage(cfg: Config, docs: Sequence[dict], strategy: str, questions: Sequence[str],
+                as_document: bool = False) -> List[List[str]]:
+    """Passage ids, best first, for each question from one unit strategy.
+    as_document embeds the queries with the document prefix (HyDE passages)."""
     units = build_units(docs, strategy, cfg.chunk_size, cfg.overlap)
     cfg.extra.setdefault("n_units", {})[strategy] = len(units)
     rankings: List[List[List[int]]] = []  # per retriever, per query
     if cfg.retriever in ("dense", "hybrid"):
         spec = MODELS[cfg.model]
         D = embed(spec, [u.text for u in units], spec.doc_prefix, f"doc-{strategy}")
-        Q = embed(spec, questions, spec.query_prefix, f"query-{cfg.queries}")
+        Q = embed(spec, questions, spec.doc_prefix if as_document else spec.query_prefix, f"query-{cfg.queries}")
         S = Q @ D.T
         rankings.append([top_indices(S[i], cfg.depth) for i in range(len(questions))])
     if cfg.retriever in ("bm25", "hybrid"):
@@ -317,7 +324,27 @@ def run(cfg: Config) -> dict:
     queries = load_queries(cfg.queries)
     questions = [q["question"] for q in queries]
 
-    views = [first_stage(cfg, docs, strategy, questions) for strategy in cfg.units.split("+")]
+    # (query texts, embed as document?) per query variant; rankings of all
+    # variants and unit strategies are fused with RRF.
+    variants = [(questions, False)]
+    if cfg.rewrite != "none":
+        from rewrite_queries import load_rewrites
+
+        rw = load_rewrites(cfg.queries, cfg.rewrite, cfg.rewrite_model)
+        rewritten = [rw.get(str(q["id"]), q["question"]) for q in queries]
+        cfg.extra["rewrites_missing"] = sum(str(q["id"]) not in rw for q in queries)
+        hyde = cfg.rewrite == "hyde"
+        if cfg.rewrite_combine == "replace":
+            variants = [(rewritten, hyde)]
+        elif cfg.rewrite_combine == "concat":
+            variants = [([f"{q}\n{r}" for q, r in zip(questions, rewritten)], False)]
+        elif cfg.rewrite_combine == "fuse":
+            variants.append((rewritten, hyde))
+        else:
+            raise SystemExit(f"unknown --rewrite-combine {cfg.rewrite_combine!r}")
+
+    views = [first_stage(cfg, docs, strategy, texts, as_doc)
+             for strategy in cfg.units.split("+") for texts, as_doc in variants]
     if len(views) == 1:
         ranked = views[0]
     else:
@@ -374,26 +401,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--bm25-weight", type=float, default=1.0)
     parser.add_argument("--queries", default="test", choices=["test", "dev"])
     parser.add_argument("--label", default="", help="name for the results file")
+    parser.add_argument("--rewrite", default="none", choices=["none", "issue", "hyde"])
+    parser.add_argument("--rewrite-combine", default="fuse", choices=["replace", "concat", "fuse"])
+    parser.add_argument("--rewrite-model", default="gemma-4-26b-a4b-it")
     args = parser.parse_args(argv)
 
     cfg = Config(
         model=args.model, units=args.units, retriever=args.retriever, rerank=args.rerank,
         rerank_depth=args.rerank_depth, chunk_size=args.chunk_size, overlap=args.overlap,
-        bm25_weight=args.bm25_weight, queries=args.queries,
+        bm25_weight=args.bm25_weight, queries=args.queries, rewrite=args.rewrite,
+        rewrite_combine=args.rewrite_combine, rewrite_model=args.rewrite_model,
     )
     started = time.perf_counter()
     result = run(cfg)
     m = result["metrics"]
     lo, hi = result["recall@5_ci95"]
     print(
-        f"{args.queries:4} {args.model:13} units={args.units:7} {args.retriever:6} rerank={args.rerank:17} "
+        f"{args.queries:4} {args.model:13} units={args.units:7} {args.retriever:6} "
+        f"rw={args.rewrite}/{args.rewrite_combine if args.rewrite != 'none' else '-'} "
         f"R@1={m['recall@1']:.2f} R@5={m['recall@5']:.2f} [{lo:.2f}-{hi:.2f}] R@10={m['recall@10']:.2f} "
         f"R@50={m['recall@50']:.2f} R@100={m['recall@100']:.2f} MRR={m['mrr@100']:.3f} "
         f"({time.perf_counter() - started:.0f}s)"
     )
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    label = args.label or f"{args.queries}-{args.model}-{args.units}-{args.retriever}-{args.rerank}"
+    label = args.label or f"{args.queries}-{args.model}-{args.units}-{args.retriever}-rw{args.rewrite}"
     (RESULTS / f"offline-{label}-{stamp}.json").write_text(json.dumps(result, indent=2))
     return 0
 

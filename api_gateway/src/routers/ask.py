@@ -74,6 +74,12 @@ DEPENDENCY_ERRORS = Counter(
     ["dependency", "operation", "error_type"],
 )
 
+QUERY_EXPANSIONS = Counter(
+    "api_gateway_query_expansion_total",
+    "Searches for /api/ask, by how the query was expanded",
+    ["method"],  # hyde | fallback | off
+)
+
 FOLLOW_UPS = Counter(
     "api_gateway_follow_up_total",
     "Follow-up questions, by how the search query was obtained",
@@ -183,11 +189,13 @@ async def ask_question(
         search_query, how = await llm_client.condense_question(history, ask_request.question)
         if history:
             FOLLOW_UPS.labels(method=how).inc()
+        search_text, expansion = await llm_client.expand_query(search_query)
+        QUERY_EXPANSIONS.labels(method=expansion).inc()
 
         with start_span("embed_query") as span:
             add_span_attributes({"question.length": len(ask_request.question)})
             embed_start = time.perf_counter()
-            query_embedding = await _embed(llm_client, search_query)
+            query_embedding = await _embed(llm_client, search_text)
             if span:
                 span.set_attribute("embed.latency_ms", (time.perf_counter() - embed_start) * 1000)
 
@@ -437,7 +445,9 @@ async def ask_stream(
             search_query, how = await llm_client.condense_question(history, ask_request.question)
             if history:
                 FOLLOW_UPS.labels(method=how).inc()
-            query_embedding = await _embed(llm_client, search_query)
+            search_text, expansion = await llm_client.expand_query(search_query)
+            QUERY_EXPANSIONS.labels(method=expansion).inc()
+            query_embedding = await _embed(llm_client, search_text)
 
             yield _sse("status", {"stage": "searching", "query": search_query if how == "rewritten" else None})
             search_start = time.perf_counter()

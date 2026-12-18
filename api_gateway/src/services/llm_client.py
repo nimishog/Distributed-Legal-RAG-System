@@ -109,6 +109,28 @@ CONDENSE_TIMEOUT_SECONDS = 8.0
 CONDENSE_MAX_TOKENS = 120
 
 
+# Query expansion (HyDE). The benchmark's questions are long fact patterns
+# whose embeddings mix the legal issue with names and distractor facts. The
+# model writes the Charge Book passage that would answer the question, and the
+# search embeds question + passage. On legal-rag-bench this lifted recall@5
+# from 0.42 to 0.63 (docs/RETRIEVAL_EXPERIMENTS.md); the same prompt is in
+# eval/rewrite_queries.py, so offline results describe what ships.
+HYDE_TEMPLATE = """You are an expert on the Victorian (Australia) Criminal Charge Book, a guide for judges on criminal offences, defences, evidence and jury directions.
+
+Question:
+\"\"\"{question}\"\"\"
+
+Write the passage of the Charge Book (60-120 words) that would answer this question, in its neutral, explanatory style: state the governing rule, its elements or conditions, and how it applies. Do not mention the people in the question. Reply with only the passage."""
+HYDE_TIMEOUT_SECONDS = 8.0
+HYDE_MAX_TOKENS = 300
+
+
+def clean_hyde(text: str) -> str:
+    """The hypothetical passage, without reasoning, quotes or a label."""
+    text = re.sub(r"^passage\s*:\s*", "", strip_reasoning(text or "").strip(), flags=re.IGNORECASE)
+    return text.strip().strip('"“”').strip()
+
+
 def fallback_search_query(history: List[ChatTurn], question: str) -> str:
     """Used when the rewrite is unavailable: the previous question gives the
     embedding the topic, the follow-up says what is being asked about it."""
@@ -379,6 +401,40 @@ class LLMClient:
             answer = INSUFFICIENT_CONTEXT
             citations = []
         return LLMResponse(answer=answer, citations=citations, prompt_tokens=0, completion_tokens=0, latency_ms=0.0)
+
+    async def expand_query(self, query: str) -> Tuple[str, str]:
+        """The search text: query + a hypothetical answering passage (HyDE).
+
+        Returns (text, how), how being "hyde", "off" (QUERY_EXPANSION=none or
+        mock mode) or "fallback" (circuit open, timeout, empty reply). A failed
+        expansion never fails the question: the plain query is searched.
+        """
+        if self.settings.query_expansion != "hyde" or self.llm_mode == "mock" or not self.client:
+            return query, "off"
+        if _llm_circuit_breaker.get_state() == CircuitState.OPEN:
+            return query, "fallback"
+
+        model = self.settings.openai_model
+        request = dict(
+            model=model,
+            messages=build_messages(model, HYDE_TEMPLATE.format(question=query.strip())),
+            max_tokens=HYDE_MAX_TOKENS,
+            temperature=0.0,
+            # Short timeout and no retry, as for condense_question.
+            timeout=HYDE_TIMEOUT_SECONDS,
+        )
+        extra_body = provider_extra_body(model, self.settings.llm_base_url)
+        if extra_body:
+            request["extra_body"] = extra_body
+        try:
+            response = await self.client.chat.completions.create(**request)
+            passage = clean_hyde(response.choices[0].message.content or "")
+        except Exception as e:
+            logger.warning(f"Query expansion failed ({model}), searching the plain query: {e}")
+            return query, "fallback"
+        if not passage:
+            return query, "fallback"
+        return f"{query.strip()}\n{passage[:2000]}", "hyde"
 
     async def condense_question(self, history: Optional[List[ChatTurn]], question: str) -> Tuple[str, str]:
         """The question to search with, and how it was obtained.

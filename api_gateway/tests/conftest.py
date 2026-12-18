@@ -83,6 +83,8 @@ def mock_llm_client():
         return f"Standalone: {question}", "rewritten"
 
     client.condense_question = AsyncMock(side_effect=condense_question)
+    # Query expansion off in endpoint tests (tested in test_query_expansion.py).
+    client.expand_query = AsyncMock(side_effect=lambda query: (query, "off"))
     return client
 
 
