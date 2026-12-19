@@ -36,8 +36,10 @@ The landing page:
 
 ![Juris Core landing page](docs/images/landing.png)
 
-Captured from the local stack (full corpus, snowflake-arctic-embed-s, answers
-from Gemma 4 via the Gemini API) with `scripts/take_screenshots.py`.
+Captured from the local stack on 2026-12-12 (full corpus, base
+snowflake-arctic-embed-s, answers from Gemma 4 via the Gemini API) with
+`scripts/take_screenshots.py`; prod now uses the fine-tuned model, HyDE and
+Gemini 3.8 Flash.
 
 ---
 
@@ -383,7 +385,7 @@ Covered in [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md):
 | Scenario | Cost |
 |----------|------|
 | Idle | **$0 compute.** Storage (S3, DynamoDB, ECR, 7-day logs) ≈ $1–3/yr |
-| Low traffic (≤ ~200k questions/month) | Within the Lambda always-free tier → ≈ $5–20/yr, plus LLM API usage (OpenAI, or the Gemini API for Gemma) |
+| Low traffic (≤ ~200k questions/month) | Within the Lambda always-free tier → ≈ $5–20/yr, plus LLM API usage (Gemini API in prod: two calls per new question, HyDE + answer) |
 | One 15-minute 2,000 req/s load test (mock LLM) | ≈ $5 |
 | One measured 19-minute 2,000 req/s run (1.6M requests) | ≈ $4–5 `fanout`, ≈ $3–4 `merged` (fewer invocations) |
 | The 2026-12-15 1,500 req/s run (1.2M requests, ~775k served) | ≈ $2–3 (throttled requests are not billed) |
@@ -411,4 +413,4 @@ throttles and `ConcurrentExecutions`.
 - [pgvector](https://github.com/pgvector/pgvector)
 - [fastembed](https://github.com/qdrant/fastembed) and [sentence-transformers](https://www.sbert.net/)
 - [Legal RAG Bench](https://huggingface.co/datasets/isaacus/legal-rag-bench)
-- [OpenAI](https://openai.com/) and [Gemma](https://ai.google.dev/gemma) (answer generation)
+- [Gemini](https://ai.google.dev/) and [Gemma](https://ai.google.dev/gemma) via the Gemini API, or [OpenAI](https://openai.com/) (HyDE and answer generation)

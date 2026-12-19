@@ -53,7 +53,7 @@ cached per model, so each experiment after the first takes seconds.
 - **No synthetic dev set:** generating one needs an OpenAI key
   (`eval/make_devset.py` is ready for when one is available).
 
-## Results (100 test questions, exact search)
+## Round 1 results (100 test questions, exact search)
 
 Units: `prod` = production chunks as stored; `title` = chunks cleaned and
 prefixed with their section title (what now ships); `passage` = one vector
@@ -104,7 +104,7 @@ three-view fusion was picked in 212 of 250 folds), recall@10 0.51.
 5. **Fusing several views of the corpus helps a little** (0.46), but stores
    three vector sets per shard. Not shipped.
 
-## What shipped
+## What shipped (round 1, 2026-12-09)
 
 - `rag_common/embedding.py`: default model `snowflake/snowflake-arctic-embed-s`
   (384-d, so no schema change); query instruction per model

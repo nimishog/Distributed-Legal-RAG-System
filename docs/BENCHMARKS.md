@@ -193,4 +193,11 @@ State exactly what was measured. With the results above:
 
 For a new run, replace the numbers and keep the same structure. Don't present
 these figures as LLM answers per second: the load test uses the mock LLM.
-Don't claim the 2,000 req/s target either: it was not met locally.
+Don't claim the 2,000 req/s target from this machine either: it was not met
+locally.
+
+These are local results from 2026-12-10. Since then, 2,000 req/s has been
+measured on AWS Lambda (README, "Load test on AWS"), and recall@5 rose to
+0.72 with a fine-tuned embedding model and HyDE
+([RETRIEVAL_EXPERIMENTS.md](RETRIEVAL_EXPERIMENTS.md), round 2). Quote those
+for the current system, and keep the local numbers labelled as local.

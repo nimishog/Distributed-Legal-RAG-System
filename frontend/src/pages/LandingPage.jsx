@@ -31,7 +31,7 @@ const FEATURES = [
   {
     icon: QuoteIcon,
     title: 'Answers with citations',
-    body: 'Every answer cites numbered passages from the Victorian Criminal Charge Book. Open any citation to read the source text.',
+    body: 'Answers cite numbered passages from the Victorian Criminal Charge Book; open any citation to read the source. Questions it does not cover still get an answer, clearly marked as general and uncited.',
   },
   {
     icon: NetworkIcon,
@@ -56,16 +56,22 @@ const FEATURES = [
   {
     icon: GaugeIcon,
     title: 'Measured, not guessed',
-    body: 'Retrieval is benchmarked on legal-rag-bench (recall@k, MRR), and every experiment is written up in the docs.',
+    body: 'Benchmarked on legal-rag-bench: the right passage is in the top 5 for 72% of questions, and search was load-tested at 2,000 req/s on AWS. Every experiment is written up in the docs.',
     href: LINKS.retrieval,
   },
 ];
 
 const STEPS = [
-  { title: 'Embed', body: 'Your question becomes a 384-dimension vector (snowflake-arctic-embed-s, ONNX).' },
+  {
+    title: 'Embed',
+    body: 'The LLM drafts a passage that would answer your question; both become one 384-dimension vector (snowflake-arctic-embed-s, fine-tuned on the corpus).',
+  },
   { title: 'Scatter', body: 'The router sends it to every shard at once.' },
   { title: 'Merge', body: 'Results are de-duplicated and ranked; the top passages are kept.' },
-  { title: 'Answer', body: 'The LLM answers from those passages only, citing each one it uses.' },
+  {
+    title: 'Answer',
+    body: 'The LLM answers from those passages, citing each one it uses. If none answers the question, it says so and gives a general answer.',
+  },
 ];
 
 const STATS = [

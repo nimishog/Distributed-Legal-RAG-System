@@ -8,12 +8,17 @@ items, ECR images, 7-day logs) costs anything at idle.
 Vercel SPA ──HTTPS──▶ Lambda Function URL
   gateway Lambda   (api_gateway image: FastAPI + Lambda Web Adapter)
     1. answer cache: in-process LRU → DynamoDB (on-demand, TTL)
-    2. ONNX snowflake-arctic-embed-s query embedding (fastembed, no torch)
-    3. lambda:Invoke router  ──▶  router Lambda (C++, ROLE=router)
+    2. /api/ask only: HyDE, the LLM writes a hypothetical answering passage
+    3. ONNX query embedding (no torch): snowflake-arctic-embed-s fine-tuned
+       on the corpus, EmbeddingModel=local:arctic-s-ft-v1 (384-d)
+    4. lambda:Invoke router  ──▶  router Lambda (C++, ROLE=router)
                                     parallel Invoke → shard-0 / shard-1 / shard-2
                                     (C++, ROLE=shard, snapshots in memory)
-    4. LLM answer: OpenAI gpt-4o-mini by default, or Gemma 4 via the Gemini
-       API (LlmModel / LlmBaseUrl), or LLM_MODE=mock → cache complete answers
+                                  or SearchTopology=merged: one search Lambda
+    5. LLM answer from the top 6 passages: Gemini 3.8 Flash (LlmModel /
+       LlmBaseUrl; any OpenAI-compatible model), or LLM_MODE=mock. If no
+       passage answers, a general answer with grounded=false. Complete
+       answers are cached.
 ```
 
 * **Sharding.** Each chunk is stored on 2 of the 3 shards, placed by
@@ -33,15 +38,19 @@ Vercel SPA ──HTTPS──▶ Lambda Function URL
 
 | Function | Memory | Warm latency | Concurrency at 2,000 req/s |
 |---|---|---|---|
-| gateway | 1024 MB | ~60–80 ms (embed ~15, router ~35, DynamoDB ~10) | ~160 |
-| router | 256 MB | ~30–40 ms est. (measured p50 14 ms) | ~80 |
-| shard ×3 | 512 MB | ~5–10 ms est. (measured p50 2 ms) | ~20 each |
+| gateway | 1024 MB | p50 ~100 ms (embedding ~65, search ~38) | ~200 |
+| router (`fanout`) | 256 MB | p50 ~17 ms | ~35 |
+| shard ×3 (`fanout`) | 512 MB | p50 ~2 ms | a few each |
 
-These figures assume `LLM_MODE=mock` and requests that miss the cache. With
-the real LLM, each request holds its gateway instance for 1–3 s. Real traffic
-at that volume depends on the answer cache, and on the LLM provider's rate
-limits: about 500 req/s on gpt-4o-mini even at OpenAI's top usage tier, and
-far less on the Gemini API's free tier if you use Gemma.
+Measured at 2,000 req/s of `/api/search` (README, "Load test on AWS"): peak
+concurrency 487 in `fanout`, 316 in `merged`.
+
+That is retrieval. A full answer (`/api/ask`) holds its gateway instance for
+the LLM calls too (HyDE + answer, ~6 s with Gemini 3.8 Flash), and the LLM
+provider's per-minute quota caps it far below 2,000 req/s: on 2026-12-19 the
+account's Gemini tier allowed Gemma 4 16,000 input tokens per minute (~1.5k
+tokens per answer with 6 passages). Repeated questions are served from the
+answer cache without an LLM call.
 
 Back-pressure comes from Lambda concurrency: the account quota, and
 optionally `GatewayReservedConcurrency`. Requests above the limit get
@@ -54,9 +63,9 @@ optionally `GatewayReservedConcurrency`. Requests above the limit get
 can run at once. The documented default is 1,000, but new accounts often
 start much lower, sometimes 10. Every request above the limit is rejected
 with **HTTP 429**. Each question here keeps 5 functions busy at once
-(gateway, router, 3 shards), so 2,000 req/s needs about 350 concurrent
-executions. On top of that, AWS keeps 100 unreserved for every other
-function in the account.
+(gateway, router, 3 shards); at 2,000 req/s the measured peak was 487
+concurrent executions (316 in `merged`). On top of that, AWS keeps 100
+unreserved for every other function in the account.
 
 **Check it:**
 ```bash
@@ -140,17 +149,20 @@ set a monthly spending limit with the LLM provider.
    aws ssm put-parameter --region ap-south-1 --type SecureString \
      --name /legal-rag/openai_api_key --value '<key>'
    ```
-   * **OpenAI (default):** an OpenAI key. Set a monthly hard usage limit in
-     the OpenAI dashboard.
-   * **Gemma 4 via the Gemini API:** a Google AI Studio key, plus the
-     repository variables `LLM_MODEL` (`gemma-4-26b-a4b-it` or
-     `gemma-4-31b-it`) and `LLM_BASE_URL`
-     (`https://generativelanguage.googleapis.com/v1beta/openai/`). The free
-     tier has low rate limits and is sometimes overloaded ("high demand");
-     excess requests get a 503 with `Retry-After`. Prefer the 26B model: in
-     testing it answered in about 2 s, the 31B in about 17 s, which leaves
-     little room under the gateway's 30 s Lambda timeout.
-   Add `--overwrite` to replace an existing key.
+   * **Gemini API (prod):** a Google AI Studio key, plus the repository
+     variables `LLM_MODEL=gemini-3.8-flash` and
+     `LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`.
+     Thinking is set to "low" automatically (3.x Flash rejects "minimal").
+     Gemma 4 (`gemma-4-26b-a4b-it`) also works, with thinking off; avoid the
+     31B (~17 s per answer against the 30 s Lambda timeout). Check the
+     per-model limits at https://aistudio.google.com/rate-limit: the
+     tokens-per-minute quota decides how many new questions a minute the
+     demo serves, and excess requests get a 503 with `Retry-After`. A billing
+     problem on the Google project (403/402) stops all answers.
+   * **OpenAI:** an OpenAI key and `LLM_MODEL` (e.g. `gpt-4o-mini`), no
+     `LLM_BASE_URL`. Set a monthly hard usage limit in the OpenAI dashboard.
+   Add `--overwrite` to replace an existing key. The same key is used by the
+   offline experiments in `eval/`; bulk runs there share the demo's quota.
 
 ## Deploy
 
@@ -175,11 +187,20 @@ set a monthly spending limit with the LLM provider.
 
 ```bash
 gh workflow run ingest.yml -f stage=prod   # max_chunks defaults to 0 = full corpus
+gh workflow run ingest.yml -f stage=prod -f embedding_model=local:arctic-s-ft-v1
 ```
 
 The workflow runs fetch → chunk → embed on the GitHub runner, builds the 3
 shard snapshots with `shard_builder`, uploads them to
-`s3://<bucket>/corpus/<version>/`, then updates the stack's `CorpusVersion`.
+`s3://<bucket>/corpus/<version>/`, then updates the stack's `CorpusVersion`
+**and `EmbeddingModel` in one update**, so queries are always embedded by the
+model that embedded the corpus. `embedding_model` defaults to the repository
+variable `EMBEDDING_MODEL`, else the base arctic-embed-s.
+
+**Fine-tuned models** (`local:<name>`): train and export with
+`eval/finetune.py`, upload the ONNX directory to
+`s3://<bucket>/models/<name>/`, push (the deploy workflow bakes
+`models/` into the gateway image), then run the ingest above.
 
 A new stack returns `503` from `/health` until its first ingestion has run.
 
