@@ -15,6 +15,12 @@ retrieval on AWS** in both search topologies, with **0 errors** in the
 merged one ([load test on AWS](#load-test-on-aws-measured)). When idle it
 costs nothing beyond storage. See [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md).
 
+Answers find the right passage in the top 5 for **72 %** of the benchmark's
+questions (recall@5, up from 33 %), using a **fine-tuned embedding model** and
+**HyDE query expansion** ([retrieval benchmark](#retrieval-benchmark)).
+Questions the corpus does not cover still get an answer, clearly marked in
+the UI as a general, uncited answer from the model.
+
 - **Frontend (Vercel):** https://distributed-legal-rag.vercel.app
 - **Corpus:** [isaacus/legal-rag-bench](https://huggingface.co/datasets/isaacus/legal-rag-bench):
   passages from the Victorian (Australia) Criminal Charge Book
@@ -43,13 +49,17 @@ from Gemma 4 via the Gemini API) with `scripts/take_screenshots.py`.
 React SPA (Vercel) ──HTTPS──▶ Lambda Function URL (CORS, reserved-concurrency cap → 429)
   gateway Lambda  — FastAPI via Lambda Web Adapter
     answer cache (LRU → DynamoDB, TTL)  ── hit ──▶ response
-    ONNX snowflake-arctic-embed-s embedding (384-d, fastembed)
+    HyDE: the LLM writes a hypothetical answering passage (/api/ask only)
+    ONNX embedding of question + passage: snowflake-arctic-embed-s
+      fine-tuned on the corpus (384-d, local:arctic-s-ft-v1)
     lambda:Invoke ─▶ router Lambda (C++)
                        ├─ parallel Invoke ─▶ shard-0 Lambda (C++)  ┐ snapshots of
                        ├─ parallel Invoke ─▶ shard-1 Lambda (C++)  ├ s3://…/corpus/<version>/
                        └─ parallel Invoke ─▶ shard-2 Lambda (C++)  ┘ (RF = 2)
                        merge: dedupe by id, top-k, `partial` if ≥ RF shards failed
-    OpenAI gpt-4o-mini, or Gemma 4 via the Gemini API (or LLM_MODE=mock)
+    answer from the top 6 passages with [n] citations: Gemini 3.8 Flash
+      (any OpenAI-compatible model; LLM_MODE=mock for load tests). No passage
+      answers it → a general answer, returned with grounded=false
 ```
 
 The search tier has two topologies, selected by the `SearchTopology` stack
@@ -84,8 +94,8 @@ Prometheus :9090 · Grafana :3000 · exporters
 | API gateway | FastAPI | Embedding, answer cache, fail-fast concurrency limit, LLM orchestration |
 | Router | C++17 | Consistent hashing, scatter-gather search, replicated writes (TCP mode) |
 | Shard nodes | C++17 | pgvector-backed (TCP mode) or in-memory AVX2 scan (Lambda mode) |
-| Embeddings | snowflake-arctic-embed-s via ONNX (fastembed) | 384-d, shared by ingestion and query time (`rag_common/`); chunks embedded with their section title |
-| LLM | OpenAI gpt-4o-mini (default) or any OpenAI-compatible model, e.g. Gemma 4 | Answer generation with `[n]` citations |
+| Embeddings | snowflake-arctic-embed-s, fine-tuned (`eval/finetune.py`), ONNX | 384-d, shared by ingestion and query time (`rag_common/`); chunks embedded with their section title |
+| LLM | Gemini 3.8 Flash in prod; any OpenAI-compatible model (OpenAI, Gemma 4, …) | HyDE query expansion, answers with `[n]` citations, flagged general answers out of scope |
 | Infra | AWS SAM (`infra/`) | Lambda, S3, DynamoDB, budget alert |
 
 ---
@@ -129,8 +139,21 @@ To compare models, chunking or hybrid search without the stack, use the
 offline harness (`eval/offline_eval.py`). Results and method:
 [docs/RETRIEVAL_EXPERIMENTS.md](docs/RETRIEVAL_EXPERIMENTS.md). Switching
 from all-MiniLM-L6-v2 to snowflake-arctic-embed-s with title-prefixed chunks
-raised recall@5 from 0.33 to 0.42 offline. **Re-ingest after changing the
-embedding model.**
+raised recall@5 from 0.33 to 0.42 offline. Round 2 took it to **0.72**:
+
+| Test set (100 questions) | recall@5 | recall@10 |
+|---|---|---|
+| all-MiniLM-L6-v2 (original) | 0.33 | 0.42 |
+| arctic-embed-s, title-prefixed chunks | 0.42 | 0.48 |
+| + HyDE query expansion | 0.63 | 0.71 |
+| **+ fine-tuned on 1,365 LLM-written questions** | **0.72** | **0.79** |
+
+Choices were made on a separate 276-question generated dev set; 768-d models
+(arctic-m, bge-base, nomic) did not beat the 384-d one once HyDE was added.
+Live, `make eval URL=…` on `/api/search` (fine-tuned model, no HyDE) gives
+recall@5 0.57 and recall@10 0.64, the same as offline. **Re-ingest after
+changing the embedding model** (`ingest.yml -f embedding_model=…` switches
+corpus and query model together).
 
 ### Capacity benchmark (local, no cloud cost)
 
@@ -218,12 +241,19 @@ make serverless-health
 `/api/ask/stream` sends these events, in order:
 
 ```
-status   {"stage": "understanding" | "searching" | "reading" | "writing", "passages": 5, "partial": false}
+status   {"stage": "understanding" | "searching" | "reading" | "writing", "passages": 6, "partial": false}
 sources  {"citations": [...]}      every retrieved passage, numbered as in the prompt
 delta    {"text": "..."}           the next piece of the answer
 done     {...same body as /api/ask...}
 error    {"status": 503, "detail": "...", "retry_after": 5}   instead of done, on failure
 ```
+
+**Out-of-scope questions.** When no retrieved passage answers the question,
+the model answers it from general knowledge instead of refusing, without
+citations, and the response says so with `"grounded": false` (also set for
+any answer that cites no passage). The chat UI ends such answers with a
+blue "Outside the Charge Book" note: a general answer from the model,
+uncited and unverified.
 
 **Follow-up questions.** Both `/api/ask` endpoints accept the earlier turns:
 `{"question": "...", "history": [{"question": "...", "answer": "..."}]}` (the
@@ -231,7 +261,7 @@ chat UI sends them; the gateway uses the last 4). A follow-up is first
 rewritten by the LLM into a standalone question, which is what gets searched
 (`standalone_question` in the response); if that rewrite fails, e.g. the
 provider is overloaded, the previous question plus the follow-up is searched
-instead. The answer prompt includes the conversation, but answers still come
+instead. The answer prompt includes the conversation, but cited answers still come
 only from the retrieved passages. Follow-ups are never cached.
 
 **Saved conversations.** The chat UI saves conversations in the browser
@@ -311,7 +341,9 @@ Consistent hashing details:
 |----------|---------|---------|
 | `SEARCH_BACKEND` | `tcp` | `tcp` (local router) or `lambda` (router Lambda) |
 | `LLM_MODE` | `openai` | `mock` for load tests |
-| `OPENAI_MODEL` / `LLM_BASE_URL` | `gpt-4o-mini` / _(empty)_ | Answer model and its OpenAI-compatible endpoint (empty = OpenAI). Gemma 4: `gemma-4-26b-a4b-it` or `gemma-4-31b-it` with `https://generativelanguage.googleapis.com/v1beta/openai/` and a Google AI Studio key in `OPENAI_API_KEY` (thinking is switched off automatically; 31B needs `OPENAI_TIMEOUT` ≈ 40). On AWS: repository variables `LLM_MODEL` / `LLM_BASE_URL`. |
+| `OPENAI_MODEL` / `LLM_BASE_URL` | `gpt-4o-mini` / _(empty)_ | Answer model and its OpenAI-compatible endpoint (empty = OpenAI). Gemini API (`https://generativelanguage.googleapis.com/v1beta/openai/`, Google AI Studio key in `OPENAI_API_KEY`): prod uses `gemini-3.8-flash` (thinking set to low automatically); Gemma 4 `gemma-4-26b-a4b-it` also works (thinking off). On AWS: repository variables `LLM_MODEL` / `LLM_BASE_URL`. The provider's tokens-per-minute quota caps new questions per minute; repeats come from the answer cache. |
+| `QUERY_EXPANSION` | `hyde` | `/api/ask` only: search question + an LLM-written hypothetical passage (recall@5 +0.15–0.21). `none` = the question alone. |
+| `EMBEDDING_MODEL` | `snowflake/snowflake-arctic-embed-s` | A fastembed model, or `local:<name>` for an ONNX model under `LOCAL_MODELS_DIR` (prod: `local:arctic-s-ft-v1`, baked into the image from S3). Must match the corpus; on AWS it is the `EmbeddingModel` stack parameter, set by `ingest.yml`. |
 | `ANSWER_CACHE` / `ANSWER_CACHE_TABLE` | `on` / _(empty)_ | In-process LRU, plus DynamoDB when a table is set. Turn it off for load tests (`AnswerCache=off` in the stack). |
 | `RATE_LIMIT_CONCURRENT` | `64` | Concurrent embed+search+LLM requests per worker |
 | `QUEUE_TIMEOUT_SECONDS` | `5` | Wait for a slot before failing fast with 503 |

@@ -3,10 +3,19 @@
 Goal: raise passage-level recall@5 on the 100 `isaacus/legal-rag-bench`
 questions from the MiniLM baseline (0.33) towards 0.6.
 
-**Outcome:** shipped `snowflake/snowflake-arctic-embed-s` with every chunk
-prefixed by its section title: recall@5 0.33 → 0.42, recall@1 0.14 → 0.23,
-MRR 0.23 → 0.32 (offline, exact search). The 0.6 target was not reached; see
-[What was not tried](#what-was-not-tried).
+**Outcome:** recall@5 **0.33 → 0.72** in two rounds, past the 0.6 target.
+
+| Round | What shipped | recall@5 | recall@10 |
+|---|---|---|---|
+| Baseline | all-MiniLM-L6-v2 | 0.33 | 0.42 |
+| 1 (2026-12-09) | snowflake-arctic-embed-s, title-prefixed chunks | 0.42 | 0.48 |
+| 2a (2026-12-18) | + HyDE query expansion in `/api/ask` | 0.63 | 0.71 |
+| **2b (2026-12-19)** | **+ arctic-embed-s fine-tuned on LLM-written questions** | **0.72** | **0.79** |
+
+All on the 100 test questions. Round 2 choices were made on a separate
+276-question dev set and the test set was scored once per finalist. Prod
+confirms the fine-tuned model alone (`/api/search` has no HyDE): recall@5
+0.57, recall@10 0.64, the same as offline. See [Round 2](#round-2-dev-set-768-d-models-hyde-fine-tuning).
 
 ## Confirmed on the local stack
 
@@ -131,15 +140,86 @@ The highest passing step halved on both CPU and GPU. With steps of 250 /
 The two runs also differ in code (`657dcf3` → `510118c`), so the drop is not
 attributed to the model alone.
 
+## Round 2: dev set, 768-d models, HyDE, fine-tuning
+
+Unblocked by a Gemini API key (Gemma 4 26B for generation, thinking off).
+
+**Dev set.** `eval/make_devset.py` had Gemma write 276 questions in the
+benchmark's style (70 % fact-pattern scenarios) for random passages that
+answer no test question. With ±0.05 at 95 % (vs ±0.09 on the 100 test
+questions) it is the tuning set; the test set is scored once per finalist.
+
+**768-d models** (`--units title`, dense):
+
+| Model | Test R@5 | Dev R@5 | Pooled (376) | Dev R@100 |
+|---|---|---|---|---|
+| arctic-embed-s (384-d, shipped) | **0.42** | 0.34 | 0.36 | 0.78 |
+| arctic-embed-m | 0.38 | **0.41** | **0.40** | **0.83** |
+| bge-base-en-v1.5 | 0.33 | 0.38 | 0.37 | 0.82 |
+| nomic-embed-text-v1.5 | 0.32 | — | — | — |
+
+arctic-m leads on dev but not on test. With HyDE (below) the two tie when
+pooled (~0.49–0.50), at ~3× the embedding cost, so the 384-d model stays.
+
+**Query rewriting** (`eval/rewrite_queries.py`, `offline_eval.py --rewrite`).
+Two rewrites by Gemma: `issue` (a short query naming the legal issue) and
+`hyde` (a hypothetical Charge Book passage that would answer the question),
+each used alone (`replace`), appended to the question (`concat`) or fused by
+RRF (`fuse`). Dev R@5, title units:
+
+| Model | none | issue/replace | issue/concat | hyde/replace | **hyde/concat** | hyde/fuse |
+|---|---|---|---|---|---|---|
+| arctic-s | 0.34 | 0.30 | 0.39 | 0.35 | **0.44** | 0.37 |
+| arctic-m | 0.41 | 0.34 | 0.47 | 0.29 | **0.49** | 0.37 |
+
+On test, arctic-s + hyde/concat scored **R@5 0.63, R@10 0.71, R@100 0.94**
+(from 0.42 / 0.48 / 0.78). Replacing the question with the rewrite hurts;
+appending it helps: the scenario's facts still matter, the passage supplies
+the vocabulary of the rule. Shipped in `/api/ask` as `QUERY_EXPANSION=hyde`
+(the same prompt; one extra short LLM call; on failure the plain question is
+searched).
+
+**Fine-tuning** (`eval/finetune.py`). Gemma wrote 1,365 more questions for
+passages outside the dev and test sets (the script refuses any overlap). For
+each, the positive is the passage's best-ranked chunk under the base model
+and the hard negative a chunk of another passage ranked 4–30. arctic-embed-s
+was trained for 2 epochs with cached MultipleNegativesRankingLoss (batch 32
+in mini-batches of 8: CUDA under WSL could allocate only ~1.5 GB) in 40 s on
+an RTX 4060, then exported to ONNX. The untuned model through the same export
+and loader reproduces fastembed's scores exactly, so the gain is the training.
+
+| Test set | R@1 | R@5 | R@10 | R@100 | MRR |
+|---|---|---|---|---|---|
+| base | 0.23 | 0.42 | 0.48 | 0.78 | 0.322 |
+| base + HyDE | 0.29 | 0.63 | 0.71 | 0.94 | 0.419 |
+| fine-tuned | **0.34** | 0.57 | 0.64 | 0.90 | 0.447 |
+| **fine-tuned + HyDE** | 0.32 | **0.72** | **0.79** | **0.96** | **0.481** |
+
+On dev the fine-tuned model scores 0.51 (0.52 with HyDE), but dev questions
+come from the same generator as the training data, so the test numbers are
+the honest ones. The model is still 384-d and the same size, so latency and
+the load-test results are unchanged.
+
+**Shipping.** `rag_common.embedding.LocalOnnxModel` loads the exported model
+(fastembed 0.4 cannot load custom models). `EMBEDDING_MODEL=local:arctic-s-ft-v1`
+names it everywhere; the files live in `s3://<corpus bucket>/models/`, the
+deploy workflow bakes them into the gateway image, and `ingest.yml
+-f embedding_model=local:arctic-s-ft-v1` re-embeds the corpus and switches
+`CorpusVersion` and `EmbeddingModel` in one stack update.
+
+**LLM context.** The answer model now gets the top 6 passages (R@6 = 0.73
+with fine-tuned + HyDE), down from 10 (R@10 = 0.79), halving prompt tokens
+against the provider's per-minute token quota.
+
 ## What was not tried
 
-- **768-d models** (arctic-m, bge-base, nomic) and **bge-reranker-base**:
-  their downloads repeatedly stalled on the network used for these runs.
-- **LLM query rewriting / HyDE** and a **synthetic dev set**: need an OpenAI
-  key.
-- **Fine-tuning** the embedding model on synthetic question–passage pairs.
-
-These are the remaining routes to 0.6.
+- **Rerankers** beyond the two small ones above (e.g. bge-reranker-v2, or
+  the LLM ranking the top 20): left out by choice, as they add a model call
+  per question.
+- **More fine-tuning data** (questions for all ~4,900 passages, not ~1,400),
+  and **fine-tuning arctic-embed-m**.
+- **HyDE in `/api/search`**: kept out so retrieval stays one embedding plus
+  one search (the 2,000 req/s load test measures that path).
 
 ## Reproduce
 
