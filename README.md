@@ -21,6 +21,9 @@ questions (recall@5, up from 33 %), using a **fine-tuned embedding model** and
 Questions the corpus does not cover still get an answer, clearly marked in
 the UI as a general, uncited answer from the model.
 
+How it got here (problems, measurements and fixes, step by step):
+[docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md).
+
 - **Frontend (Vercel):** https://distributed-legal-rag.vercel.app
 - **Corpus:** [isaacus/legal-rag-bench](https://huggingface.co/datasets/isaacus/legal-rag-bench):
   passages from the Victorian (Australia) Criminal Charge Book

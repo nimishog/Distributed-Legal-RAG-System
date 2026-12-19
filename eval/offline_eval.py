@@ -438,7 +438,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    label = args.label or f"{args.queries}-{args.model}-{args.units}-{args.retriever}-rw{args.rewrite}"
+    rewrite = f"rw{args.rewrite}" + (f"-{args.rewrite_combine}" if args.rewrite != "none" else "")
+    label = args.label or f"{args.queries}-{args.model}-{args.units}-{args.retriever}-{rewrite}"
     (RESULTS / f"offline-{label}-{stamp}.json").write_text(json.dumps(result, indent=2))
     return 0
 
