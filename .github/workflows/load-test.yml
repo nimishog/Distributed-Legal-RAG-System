@@ -54,7 +54,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       # Pinned release binary: the k6 apt repository rotated its signing key,
       # which broke the apt-based install.
       - name: Install k6
@@ -83,7 +83,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Pinned release binary: the k6 apt repository rotated its signing key,
       # which broke the apt-based install.
@@ -121,7 +121,7 @@ jobs:
 
       - name: Upload Results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: k6-load-test-results
           path: summary.json
