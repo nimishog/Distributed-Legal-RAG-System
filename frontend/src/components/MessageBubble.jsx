@@ -35,8 +35,46 @@ function MetaChips({ message }) {
   );
 }
 
-function Sources({ citations, expanded, setExpanded }) {
-  const allOpen = expanded === 'all';
+// How long an excerpt takes to fold away (matches excerptOut in globals.css).
+const EXCERPT_CLOSE_MS = 220;
+
+/**
+ * A source's excerpt: unfolds when opened and folds away when closed (it
+ * stays mounted for that exit, then leaves the DOM).
+ */
+function Excerpt({ id, open, text }) {
+  const [shown, setShown] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setShown(true);
+      return undefined;
+    }
+    const t = setTimeout(() => setShown(false), EXCERPT_CLOSE_MS);
+    return () => clearTimeout(t);
+  }, [open]);
+  if (!shown && !open) return null;
+  return (
+    <div
+      id={id}
+      className={`excerpt scrollbar-thin overflow-y-auto whitespace-pre-wrap rounded-lg bg-ink-50 px-3 text-[13px] leading-relaxed text-ink-600 dark:bg-ink-900 dark:text-ink-300 ${
+        open ? 'excerpt-in' : 'excerpt-out'
+      }`}
+    >
+      {text}
+    </div>
+  );
+}
+
+function Sources({ citations, open, setOpen }) {
+  const withText = citations.map((c, i) => (c.text ? i : -1)).filter((i) => i >= 0);
+  const allOpen = withText.length > 0 && withText.every((i) => open.has(i));
+  const toggle = (idx) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
   return (
     <div className="mt-4 overflow-hidden rounded-2xl border border-ink-200 dark:border-ink-800">
       <div className="flex items-center justify-between gap-3 border-b border-ink-200 bg-ink-50 px-4 py-2.5 dark:border-ink-800 dark:bg-ink-900/60">
@@ -45,7 +83,7 @@ function Sources({ citations, expanded, setExpanded }) {
         </span>
         <button
           type="button"
-          onClick={() => setExpanded(allOpen ? null : 'all')}
+          onClick={() => setOpen(allOpen ? new Set() : new Set(withText))}
           className="focus-ring rounded text-xs font-medium text-ink-600 hover:text-ink-900 dark:text-ink-400 dark:hover:text-white"
         >
           {allOpen ? 'Collapse sources' : 'Expand all sources'}
@@ -53,7 +91,8 @@ function Sources({ citations, expanded, setExpanded }) {
       </div>
       <ul className="divide-y divide-ink-200 dark:divide-ink-800">
         {citations.map((citation, idx) => {
-          const open = allOpen || expanded === idx;
+          const isOpen = open.has(idx);
+          const excerptId = `excerpt-${citation.source_id || idx}-${idx}`;
           return (
             <li key={citation.source_id || idx} className="px-4 py-3">
               <div className="flex items-start gap-3">
@@ -71,20 +110,22 @@ function Sources({ citations, expanded, setExpanded }) {
                       </span>
                     ) : null}
                   </div>
-                  {citation.text && !open && (
-                    <button
-                      type="button"
-                      onClick={() => setExpanded(idx)}
-                      className="focus-ring mt-1 inline-flex items-center gap-1 rounded text-xs text-azure-700 hover:underline dark:text-azure-300"
-                    >
-                      Show excerpt
-                      <ChevronDownIcon className="h-3 w-3" />
-                    </button>
-                  )}
-                  {citation.text && open && (
-                    <div className="scrollbar-thin mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-ink-50 p-3 text-[13px] leading-relaxed text-ink-600 dark:bg-ink-900 dark:text-ink-300">
-                      {citation.text}
-                    </div>
+                  {citation.text && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => toggle(idx)}
+                        aria-expanded={isOpen}
+                        aria-controls={excerptId}
+                        className="focus-ring mt-1 inline-flex items-center gap-1 rounded text-xs text-azure-700 hover:underline dark:text-azure-300"
+                      >
+                        {isOpen ? 'Hide excerpt' : 'Show excerpt'}
+                        <ChevronDownIcon
+                          className={`h-3 w-3 transition-transform duration-200 ease-out ${isOpen ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+                      <Excerpt id={excerptId} open={isOpen} text={citation.text} />
+                    </>
                   )}
                 </div>
               </div>
@@ -148,8 +189,8 @@ function GeneralAnswerNotice() {
 }
 
 function AssistantMessage({ message }) {
-  // null = collapsed, 'all' = every excerpt, a number = that single excerpt.
-  const [expanded, setExpanded] = useState(null);
+  // Which sources have their excerpt open (indexes into the citations).
+  const [openSources, setOpenSources] = useState(() => new Set());
   const content = message.content || '';
   const finished = !message.pending && !message.streaming;
   // Final citations once the answer is complete; while streaming, every
@@ -165,7 +206,7 @@ function AssistantMessage({ message }) {
 
   const openCitation = (n) => {
     const idx = (message.citations || []).findIndex((c) => c.index === n);
-    if (idx >= 0 && expanded !== 'all') setExpanded(idx);
+    if (idx >= 0) setOpenSources((prev) => (prev.has(idx) ? prev : new Set(prev).add(idx)));
   };
 
   if (message.pending && !content) {
@@ -210,7 +251,7 @@ function AssistantMessage({ message }) {
               </p>
             )}
             {citations.length > 0 && (
-              <Sources citations={citations} expanded={expanded} setExpanded={setExpanded} />
+              <Sources citations={citations} open={openSources} setOpen={setOpenSources} />
             )}
             <div className="mt-3 flex items-center gap-2">
               <CopyButton text={content} label="Copy answer" showLabel />

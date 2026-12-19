@@ -521,6 +521,29 @@
   100% { transform: scaleX(1); }
 }
 
+/* A source's excerpt unfolding under its title, and folding away. */
+.excerpt {
+  max-height: 12rem;
+  margin-top: 0.5rem;
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+}
+.excerpt-in {
+  animation: excerptIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.excerpt-out {
+  animation: excerptOut 0.22s cubic-bezier(0.4, 0, 1, 1) both;
+  overflow: hidden;
+}
+@keyframes excerptIn {
+  0% { max-height: 0; margin-top: 0; padding-top: 0; padding-bottom: 0; opacity: 0; }
+  100% { max-height: 12rem; margin-top: 0.5rem; padding-top: 0.75rem; padding-bottom: 0.75rem; opacity: 1; }
+}
+@keyframes excerptOut {
+  0% { max-height: 12rem; margin-top: 0.5rem; padding-top: 0.75rem; padding-bottom: 0.75rem; opacity: 1; }
+  100% { max-height: 0; margin-top: 0; padding-top: 0; padding-bottom: 0; opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
