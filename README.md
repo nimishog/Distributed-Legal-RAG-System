@@ -54,6 +54,7 @@ snowflake-arctic-embed-s, HyDE, answers from Gemini 3.8 Flash) with
 React SPA (Vercel) ──HTTPS──▶ Lambda Function URL (CORS, reserved-concurrency cap → 429)
   gateway Lambda  — FastAPI via Lambda Web Adapter
     answer cache (LRU → DynamoDB, TTL)  ── hit ──▶ response
+    client limit: 120 requests/min per IP across /api ── over ──▶ 429
     usage limits: 6/h and 15/day per user, LLM spend ≤ $1/month ── over ──▶ 429
     HyDE: the LLM writes a hypothetical answering passage (/api/ask only)
     ONNX embedding of question + passage: snowflake-arctic-embed-s
@@ -109,7 +110,7 @@ Prometheus :9090 · Grafana :3000 · exporters
 ## Quick start (local)
 
 Prerequisites: Docker with the standalone **docker-compose** v2 binary,
-Python 3.11+, Node 18+, CMake + g++ (for the C++ unit tests).
+Python 3.11+, Node 22 (the version CI uses), CMake + g++ (for the C++ unit tests).
 
 ```bash
 cp .env.example .env            # add an LLM key (OpenAI, or Gemini API for Gemma), or keep LLM_MODE=mock
@@ -220,6 +221,12 @@ It served **~850 req/s**; 43 % of requests were rejected (HTTP 429, then fast
 invocations per question ≈ 800 req/s). That finding led to the quota
 increase and the `merged` topology above. Rejected requests failed fast, so
 the latency of served requests stayed flat (p95 390 ms).
+
+Since 2026-12-19 the production stack is capped for the public demo (10
+reserved gateway instances, 120 requests a minute per IP; see
+[Compute limits](#gateway-api)), so these results cannot be reproduced
+against it: rerun them on the isolated `loadtest` stack, which has neither
+cap ([docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md#load-test-2000-reqs)).
 
 ### Serverless parity check (local)
 
@@ -380,7 +387,7 @@ Consistent hashing details:
 | `SEARCH_BACKEND` | `tcp` | `tcp` (local router) or `lambda` (router Lambda) |
 | `LLM_MODE` | `openai` | `mock` for load tests |
 | `OPENAI_MODEL` / `LLM_BASE_URL` | `gpt-4o-mini` / _(empty)_ | Answer model and its OpenAI-compatible endpoint (empty = OpenAI). Gemini API (`https://generativelanguage.googleapis.com/v1beta/openai/`, Google AI Studio key in `OPENAI_API_KEY`): prod uses `gemini-3.8-flash` (thinking set to low automatically); Gemma 4 `gemma-4-26b-a4b-it` also works (thinking off). On AWS: repository variables `LLM_MODEL` / `LLM_BASE_URL`. The provider's tokens-per-minute quota caps new questions per minute; repeats come from the answer cache. |
-| `USAGE_LIMITS` | `on` | Per-user limits and the LLM spend cap below (off in `LLM_MODE=mock`). Only questions that reach the LLM count: cached answers and `/api/search` are free. Over a limit: HTTP 429 with `Retry-After` (an `error` event in the stream). |
+| `USAGE_LIMITS` | `on` | Per-user limits and the LLM spend cap below (off in `LLM_MODE=mock`). Only questions that reach the LLM count: cached answers and `/api/search` use no LLM budget (the per-client limit below still applies to them). Over a limit: HTTP 429 with `Retry-After` (an `error` event in the stream). |
 | `USER_QUESTIONS_PER_HOUR` / `_PER_DAY` | `6` / `15` | New questions per user (salted hash of the client IP from the Lambda request context, never `X-Forwarded-For`). |
 | `CLIENT_REQUESTS_PER_MINUTE` | `0` (off) | Requests per minute per client across `/api`, counted per instance; 120 in prod (`ClientRequestsPerMinute` stack parameter). Over it: 429 with `Retry-After`. |
 | `USAGE_SALT` / `USAGE_SALT_SSM_PARAM` | `legal-rag` / _(empty)_ | Salt for hashing client IPs. The default is public, so the stack reads a random SecureString from SSM (`/legal-rag/usage_salt`); if that read fails it falls back and logs an error. |

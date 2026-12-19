@@ -118,11 +118,12 @@ would leave the rest of the account under its unreserved minimum, so a
 reservation only works when `limit − reservation ≥ 100`.
 
 Without the repository variable `PROD_GATEWAY_CONCURRENCY`, the prod deploy
-reserves **10**, which bounds how many questions can reach the LLM at once
-and needs a quota of at least 110. This deployment sets it to `0` (no
-reservation: the account quota is the only concurrency cap), a choice made
-when the quota was 10. LLM spend is bounded by the gateway's spend cap (see
-"Cost guardrails"), and the loadtest stack defaults to no reservation. As a
+reserves **10**, which bounds how many requests run at once (and so the
+compute bill) and needs a quota of at least 110. This deployment sets it to
+`10` (since 2026-12-19; it was `0`, no reservation, a choice made when the
+quota was 10, which left Lambda spend uncapped). LLM spend is bounded
+separately by the gateway's spend cap (see "Cost guardrails"), and the
+loadtest stack defaults to no reservation. As a
 backstop, also set a spending limit with the LLM provider: the offline
 experiments in `eval/` use the same key and are not covered by the cap.
 

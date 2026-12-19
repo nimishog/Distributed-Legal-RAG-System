@@ -29,9 +29,10 @@ Retrieval runs on its own C++ scatter-gather search over consistent-hash shards 
 - Research assistance only, not legal advice (must stay visible).
 
 ## Brand Commitments
-- Name: Juris Core. Scales-of-justice mark.
+- Name: Juris Core. Logo: a balance whose beam pivots on a blue node (2026-12-19); no tile or ring.
 - Visual direction pinned by the owner (2026-12-19): inspired by Google AI Studio's welcome and apps pages, especially its font (Google Sans Flex) and colour scheme. Inspiration only: no Google logos, names or product marks.
-- Winter "freeze" state on the chat bar (frost and small skiers) whenever the bar is locked or the backend is unresponsive, appearing after ~1 s.
+- A new chat starts with the question box centred, as on AI Studio's start screen; the first question moves it to the bottom.
+- Frozen chat bar, after AI Studio's idle prompt box (from the owner's screen recording, 2026-12-19): after 10 s idle, or 1 s while an answer is in flight, frost closes in and the box becomes a frozen lake with original winter scenes (kites, ice fishing, skaters, hockey). Characters stay inside the box; hover, focus or typing melts it.
 
 ## Evidence on Hand
 - Benchmarks and load-test results in README.md, docs/BENCHMARKS.md, docs/RETRIEVAL_EXPERIMENTS.md.

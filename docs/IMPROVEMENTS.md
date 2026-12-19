@@ -12,6 +12,7 @@ step names the commit and the doc that holds the details and raw numbers.
 | Out-of-scope questions | "Insufficient context" | general answer, labelled as such |
 | Tokens per answer | ~3,000 | ~1,500 |
 | LLM spend | uncapped | ≤ $1/month, enforced and tested on real DynamoDB; 6/h and 15/day per user |
+| Public compute (Lambda) | uncapped (~$20/hour at the measured 2,000 req/s) | 10 reserved instances (~$1/hour worst case), 120 requests/min per IP |
 | Answers cut off at the length limit | stopped mid-sentence, silently | labelled "Answer cut short" |
 
 ## 1. Single server (Oct 2026)
@@ -219,6 +220,37 @@ Checking it found two problems and ruled out two more (`7ad9f13`, `1556048`):
   usage, so the main chat path is charged.
 - `GET /api/quota` reports a visitor's remaining questions without using any.
 
+## 13. Capping compute, not just the LLM (19 Dec)
+
+The spend cap covered LLM tokens only. Cached answers and `/api/search` cost
+no tokens but still run Lambda, and the prod gateway had no reserved
+concurrency, so anyone could drive the public stack at the 2,000 req/s the
+load test proved: roughly $20 an hour, with only a budget email to notice
+(`21706df`, [AWS_SERVERLESS.md](AWS_SERVERLESS.md#cost-guardrails)):
+
+- **A hard ceiling:** the prod gateway reserves 10 concurrent instances
+  again; Lambda answers 429 beyond them, so the worst case is about $1 an
+  hour.
+- **A per-client limit:** 120 requests a minute per IP across `/api`,
+  counted per instance, 429 with `Retry-After`. With only 10 instances, one
+  caller cannot spread over many counters. Prod only: the `loadtest` stack
+  keeps neither cap.
+- **A secret salt:** client IPs were hashed with the default salt, which is
+  public in this repository, so the stored hashes could be reversed by
+  trying every IPv4 address. The salt is now a random SecureString in SSM,
+  read at startup.
+
+## 14. Redesign and explainers (19 Dec)
+
+The frontend moved to a look inspired by Google AI Studio (Google Sans Flex,
+cool greys, one blue accent) with a new logo, and the landing page now
+explains the system by showing it: the example chat plays as a loop, a
+diagram follows a question through embedding, scatter, merge and answer
+(with step controls), and an interactive hash ring shows coverage staying
+complete with one shard down and partial with two. A new chat starts with
+the question box centred; when the box sits idle it freezes into a frozen
+lake with small winter scenes (`d4914a3`, screenshots in the README).
+
 ## Lessons
 
 - **Measure the real limit.** The first AWS bottleneck was a per-second
@@ -237,5 +269,6 @@ Checking it found two problems and ruled out two more (`7ad9f13`, `1556048`):
   like a broken app; one flag and a note made the same limit
   understandable.
 - **Put a hard cap on anything public that costs per call.** Rate limits
-  slow abuse; only a spend budget enforced before each call bounds the
-  bill.
+  slow abuse; only a budget enforced before each call bounds the bill. And
+  check what the cap does not cover: the LLM budget left cached answers and
+  search, which still bill compute, uncapped until step 13.
