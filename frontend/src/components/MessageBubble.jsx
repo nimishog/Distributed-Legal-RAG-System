@@ -222,6 +222,15 @@ function useRetryCountdown(retryAfter, failedAt) {
   return left;
 }
 
+// "42s", "12 min", "3 h", "2 days": usage limits can reset hours or days away.
+export function formatWait(seconds) {
+  if (seconds < 90) return `${seconds}s`;
+  if (seconds < 90 * 60) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 36 * 3600) return `${Math.round(seconds / 3600)} h`;
+  const days = Math.round(seconds / 86400);
+  return `${days} day${days === 1 ? '' : 's'}`;
+}
+
 function RetryButton({ message, onRetry, disabled }) {
   const left = useRetryCountdown(message.retryAfter, message.failedAt);
   const waiting = left > 0;
@@ -231,10 +240,16 @@ function RetryButton({ message, onRetry, disabled }) {
       onClick={() => onRetry(message.id)}
       disabled={disabled || waiting}
       className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition hover:border-red-500/60 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-transparent dark:text-red-300 dark:hover:bg-red-500/10"
-      aria-label={waiting ? `Retry in ${left} second${left === 1 ? '' : 's'}` : 'Retry this question'}
+      aria-label={
+        waiting
+          ? left < 90
+            ? `Retry in ${left} second${left === 1 ? '' : 's'}`
+            : `Retry in ${formatWait(left)}`
+          : 'Retry this question'
+      }
     >
       <RetryIcon className={`h-3.5 w-3.5 ${waiting ? '' : 'transition-transform group-hover:-rotate-45'}`} />
-      {waiting ? `Retry in ${left}s` : 'Retry'}
+      {waiting ? `Retry in ${formatWait(left)}` : 'Retry'}
     </button>
   );
 }

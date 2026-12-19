@@ -1,0 +1,165 @@
+"""Per-user limits and the global LLM spend budget (services/usage_limits.py)."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from src.services.usage_limits import (
+    LimitExceeded,
+    UsageLimiter,
+    client_id,
+    cost_usd,
+    record_usage,
+    start_meter,
+)
+
+NOON = 1797681600  # 2026-12-19T12:00:00Z
+
+
+def limiter(**kw):
+    defaults = dict(enabled=True, user_per_hour=3, user_per_day=5, budget_day_usd=0.05,
+                    budget_month_usd=1.0, estimate_usd=0.01, clock=lambda: NOON)
+    defaults.update(kw)
+    return UsageLimiter(**defaults)
+
+
+@pytest.mark.asyncio
+async def test_per_user_hourly_limit_then_retry_after_the_hour():
+    lim = limiter(budget_day_usd=1.0)
+    for _ in range(3):
+        await lim.settle(await lim.reserve("u1"), [])
+    with pytest.raises(LimitExceeded) as e:
+        await lim.reserve("u1")
+    assert e.value.kind == "user_hour"
+    assert e.value.retry_after == 3600  # the clock is exactly on the hour
+    await lim.reserve("u2")  # other users are unaffected
+
+
+@pytest.mark.asyncio
+async def test_daily_budget_is_a_hard_cap_across_users():
+    lim = limiter(user_per_hour=100, user_per_day=100)  # $0.05/day, $0.01 reserved each
+    for i in range(5):
+        await lim.reserve(f"user{i}")
+    with pytest.raises(LimitExceeded) as e:
+        await lim.reserve("someone-else")
+    assert e.value.kind == "budget_day"
+
+
+@pytest.mark.asyncio
+async def test_settling_replaces_the_estimate_with_the_real_cost():
+    lim = limiter(user_per_hour=100, user_per_day=100, budget_day_usd=0.05)
+    for i in range(5):
+        r = await lim.reserve(f"u{i}")
+        # 1,000 input + 100 output tokens at $1.50 / $7.50 per 1M = $0.00225
+        assert await lim.settle(r, [(1000, 100)]) == pytest.approx(0.00225)
+    await lim.reserve("u5")  # real spend so far is ~$0.011, well under $0.05
+
+
+@pytest.mark.asyncio
+async def test_monthly_budget_is_checked_too():
+    lim = limiter(user_per_hour=100, user_per_day=100, budget_day_usd=5.0, budget_month_usd=0.02)
+    await lim.reserve("a")
+    await lim.reserve("b")
+    with pytest.raises(LimitExceeded) as e:
+        await lim.reserve("c")
+    assert e.value.kind == "budget_month"
+    assert e.value.retry_after == 12 * 86400 + 12 * 3600  # until 2027-01-01
+
+
+@pytest.mark.asyncio
+async def test_concurrent_requests_cannot_overshoot_the_budget():
+    lim = limiter(user_per_hour=1000, user_per_day=1000, budget_day_usd=0.10)
+
+    async def one(i):
+        try:
+            await lim.reserve(f"u{i}")
+            return True
+        except LimitExceeded:
+            return False
+
+    results = await asyncio.gather(*(one(i) for i in range(50)))
+    assert sum(results) == 10  # $0.10 / $0.01
+
+
+@pytest.mark.asyncio
+async def test_disabled_limiter_allows_everything():
+    lim = UsageLimiter(enabled=False)
+    for _ in range(100):
+        assert await lim.reserve("u") is None
+
+
+def test_usage_counts_thinking_tokens_as_output():
+    usage = start_meter()
+    record_usage(SimpleNamespace(prompt_tokens=100, completion_tokens=10, total_tokens=610))
+    record_usage(None)
+    assert usage == [(100, 510)]  # 500 thinking tokens are billed as output
+    assert cost_usd(usage, 1.5, 7.5) == pytest.approx((100 * 1.5 + 510 * 7.5) / 1e6)
+
+
+def test_client_id_uses_the_aws_source_ip_not_x_forwarded_for():
+    ctx = json.dumps({"http": {"sourceIp": "203.0.113.7"}})
+    a = client_id({"x-amzn-request-context": ctx, "x-forwarded-for": "1.1.1.1"}, "10.0.0.1", "s")
+    b = client_id({"x-amzn-request-context": ctx, "x-forwarded-for": "9.9.9.9"}, "10.0.0.1", "s")
+    assert a == b  # a forged X-Forwarded-For does not change the identity
+    assert client_id({}, "10.0.0.1", "s") != a  # local: the socket address
+    assert "203.0.113.7" not in a  # only a salted hash is stored
+
+
+class FakeDynamo:
+    """Just enough of update_item (ADD with a <= condition) for the limiter."""
+
+    def __init__(self):
+        self.items = {}
+
+    def update_item(self, **kw):
+        from botocore.exceptions import ClientError
+
+        pk = kw["Key"]["pk"]["S"]
+        field = kw["ExpressionAttributeNames"]["#f"]
+        values = kw["ExpressionAttributeValues"]
+        current = self.items.get((pk, field))
+        if "ConditionExpression" in kw and current is not None and current > int(values[":max"]["N"]):
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+        self.items[(pk, field)] = (current or 0) + int(values[":a"]["N"])
+
+
+@pytest.mark.asyncio
+async def test_dynamodb_path_uses_conditional_adds():
+    fake = FakeDynamo()
+    lim = limiter(table_name="t", dynamodb_client=fake, user_per_hour=2, budget_day_usd=1.0)
+    await lim.settle(await lim.reserve("u"), [(1000, 100)])
+    await lim.reserve("u")
+    with pytest.raises(LimitExceeded):
+        await lim.reserve("u")
+    day = [v for (pk, f), v in fake.items.items() if "#spend#day#" in pk][0]
+    assert day == 2250 + 10000  # settled first question + reservation of the second (micro-USD)
+
+
+# -- endpoints --------------------------------------------------------------------
+
+@pytest.fixture
+def usage_limiter():
+    return limiter(user_per_hour=1, user_per_day=1, budget_day_usd=1.0)
+
+
+@pytest.mark.asyncio
+async def test_ask_returns_429_with_retry_after_and_cache_hits_are_free(async_client):
+    first = await async_client.post("/api/ask", json={"question": "What is theft?"})
+    assert first.status_code == 200
+    again = await async_client.post("/api/ask", json={"question": "What is theft?"})
+    assert again.status_code == 200 and again.json()["cached"] is True  # not counted
+
+    limited = await async_client.post("/api/ask", json={"question": "What is robbery?"})
+    assert limited.status_code == 429
+    assert "limit for this free demo" in limited.json()["detail"]
+    assert int(limited.headers["Retry-After"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_stream_reports_the_limit_as_an_error_event(async_client):
+    await async_client.post("/api/ask", json={"question": "What is theft?"})
+    r = await async_client.post("/api/ask/stream", json={"question": "What is fraud?"})
+    body = r.text
+    assert "event: error" in body and '"status":429' in body and '"retry_after":' in body

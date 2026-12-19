@@ -9,6 +9,7 @@ import asyncio
 
 from ..config import get_settings
 from .embedding_batcher import EmbeddingBatcher
+from .usage_limits import record_usage
 from ..schemas.models import ChatTurn, Citation, SearchResult
 from ..utils.retry import CircuitState, async_retry_with_backoff, get_circuit_breaker
 
@@ -476,6 +477,7 @@ class LLMClient:
             request["extra_body"] = extra_body
         try:
             response = await self.client.chat.completions.create(**request)
+            record_usage(getattr(response, "usage", None))
             passage = clean_hyde(response.choices[0].message.content or "")
         except Exception as e:
             logger.warning(f"Query expansion failed ({model}), searching the plain query: {e}")
@@ -517,6 +519,7 @@ class LLMClient:
             request["extra_body"] = extra_body
         try:
             response = await self.client.chat.completions.create(**request)
+            record_usage(getattr(response, "usage", None))
             rewritten = clean_condensed(response.choices[0].message.content or "")
         except Exception as e:
             logger.warning(f"Follow-up rewrite failed ({model}), using fallback query: {e}")
@@ -585,12 +588,14 @@ class LLMClient:
         start_time = time.perf_counter()
         stream = await self._open_stream(request)
         raw, shown, finish_reason = "", "", None
+        stream_usage = None
         prompt_tokens = completion_tokens = 0
         try:
             async for chunk in stream:
                 if getattr(chunk, "usage", None):
                     prompt_tokens = chunk.usage.prompt_tokens or 0
                     completion_tokens = chunk.usage.completion_tokens or 0
+                    stream_usage = chunk.usage
                 if not chunk.choices:
                     continue
                 choice = chunk.choices[0]
@@ -601,6 +606,8 @@ class LLMClient:
                     yield ("delta", visible[len(shown):])
                     shown = visible
         finally:
+            # Also when the client disconnects mid-stream: those tokens are billed.
+            record_usage(stream_usage)
             close = getattr(stream, "close", None)
             if close is not None:
                 try:
@@ -647,6 +654,7 @@ class LLMClient:
 
         try:
             response = await self.client.chat.completions.create(**request)
+            record_usage(getattr(response, "usage", None))
         except Exception as e:
             logger.error(f"LLM API error ({model}): {e}")
             raise

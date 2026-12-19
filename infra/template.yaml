@@ -88,6 +88,16 @@ Parameters:
       throughput ceiling 2.5x; fanout keeps shard failures isolated. The
       shard functions stay deployed (idle cost $0) so switching back is a
       parameter change.
+  LlmBudgetMonthlyUsd:
+    Type: Number
+    Default: 1
+    Description: >
+      Hard cap on LLM spend per calendar month (UTC), enforced by the gateway
+      from token usage x LLM prices. Cached answers and /api/search are free.
+  LlmBudgetDailyUsd:
+    Type: Number
+    Default: 0.1
+    Description: Daily share of the LLM budget, so one busy day cannot use up the month.
   BudgetEmail:
     Type: String
     Default: ""
@@ -271,6 +281,10 @@ Resources:
           ROUTER_INVOKE_TIMEOUT: "5"
           ANSWER_CACHE: !Ref AnswerCache
           ANSWER_CACHE_TABLE: !Ref AnswerCacheTable
+          # Per-user limits and LLM spend caps (counters in the same table).
+          USAGE_LIMITS: "on"
+          LLM_BUDGET_MONTHLY_USD: !Ref LlmBudgetMonthlyUsd
+          LLM_BUDGET_DAILY_USD: !Ref LlmBudgetDailyUsd
           CORPUS_VERSION: !Ref CorpusVersion
           LLM_MODE: !Ref LlmMode
           OPENAI_MODEL: !Ref LlmModel
@@ -299,7 +313,7 @@ Resources:
             FunctionName: !Ref RouterFunction
         - Statement:
             - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
               Resource: !GetAtt AnswerCacheTable.Arn
             - Effect: Allow
               Action: ssm:GetParameter

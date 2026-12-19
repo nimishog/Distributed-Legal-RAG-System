@@ -245,6 +245,17 @@ Check Cost Explorer the next day.
 
 ## Cost guardrails
 
+* **LLM spend cap ($1/month by default):** the gateway counts every LLM
+  call's tokens (follow-up rewrite, HyDE, answer; thinking included) and
+  prices them with `LLM_PRICE_*`. Before a new question reaches the LLM it
+  reserves $0.01 against the day's ($0.10) and month's ($1.00) spend with a
+  conditional DynamoDB write, then settles at the real cost. Over a cap:
+  HTTP 429 until the next UTC day or month; cached answers and search still
+  work. Change the caps with the `LlmBudgetMonthlyUsd` / `LlmBudgetDailyUsd`
+  stack parameters. At ~$0.008 per new question (2027 prices), $1 is ~120
+  new questions a month.
+* **Per-user limits:** 6 new questions per hour and 15 per day per client IP
+  (salted hash, from the Lambda request context).
 * **Budget alert:** sends email at 80 % of actual spend and 100 % of
   forecast. Created by the prod stack when `BUDGET_EMAIL` is set.
 * **Kill switch:** throttles all traffic instantly. Undo by redeploying.

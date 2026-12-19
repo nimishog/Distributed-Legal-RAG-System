@@ -58,6 +58,23 @@ class Settings(BaseSettings):
     answer_cache_table: str = Field(default="", alias="ANSWER_CACHE_TABLE")  # empty = in-process only
     answer_cache_ttl_seconds: int = Field(default=7 * 24 * 3600, alias="ANSWER_CACHE_TTL_SECONDS")
     answer_cache_lru_size: int = Field(default=1000, alias="ANSWER_CACHE_LRU_SIZE")
+
+    # --- LLM spend limits (services/usage_limits.py) ------------------------
+    # Only questions that reach the LLM count (cache hits and /api/search do
+    # not). Counters live in USAGE_TABLE (default: the answer cache table), or
+    # in memory without one. Prices default to Gemini 3.8 Flash's standard
+    # rates from 2027-01-01 ($1.50 / $7.50 per 1M tokens, thinking billed as
+    # output), so the budget holds when the introductory pricing ends.
+    usage_limits: str = Field(default="on", alias="USAGE_LIMITS")  # on | off
+    usage_table: str = Field(default="", alias="USAGE_TABLE")
+    usage_salt: str = Field(default="legal-rag", alias="USAGE_SALT")
+    user_questions_per_hour: int = Field(default=6, alias="USER_QUESTIONS_PER_HOUR")
+    user_questions_per_day: int = Field(default=15, alias="USER_QUESTIONS_PER_DAY")
+    llm_budget_monthly_usd: float = Field(default=1.00, alias="LLM_BUDGET_MONTHLY_USD")
+    llm_budget_daily_usd: float = Field(default=0.10, alias="LLM_BUDGET_DAILY_USD")
+    llm_cost_estimate_usd: float = Field(default=0.01, alias="LLM_COST_ESTIMATE_USD")
+    llm_price_input_per_mtok: float = Field(default=1.50, alias="LLM_PRICE_INPUT_PER_MTOK")
+    llm_price_output_per_mtok: float = Field(default=7.50, alias="LLM_PRICE_OUTPUT_PER_MTOK")
     corpus_version: str = Field(default="local", alias="CORPUS_VERSION")
 
     # --- Server -------------------------------------------------------------

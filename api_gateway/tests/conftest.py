@@ -5,8 +5,9 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from src.main import app
-from src.dependencies import get_answer_cache, get_router_client, get_llm_client, get_semaphore
+from src.dependencies import get_answer_cache, get_router_client, get_llm_client, get_semaphore, get_usage_limiter
 from src.services.answer_cache import AnswerCache
+from src.services.usage_limits import UsageLimiter
 from src.services.db_client import RouterClient, SearchOutcome, SearchResult
 from src.services.llm_client import LLMClient, LLMResponse
 from src.config import Settings
@@ -95,7 +96,13 @@ def answer_cache():
 
 
 @pytest.fixture
-def test_app(mock_router_client, mock_llm_client, answer_cache):
+def usage_limiter():
+    # Off by default: limits are tested in test_usage_limits.py.
+    return UsageLimiter(enabled=False)
+
+
+@pytest.fixture
+def test_app(mock_router_client, mock_llm_client, answer_cache, usage_limiter):
     async def override_router_client():
         return mock_router_client
 
@@ -109,6 +116,7 @@ def test_app(mock_router_client, mock_llm_client, answer_cache):
     app.dependency_overrides[get_llm_client] = override_llm_client
     app.dependency_overrides[get_semaphore] = override_semaphore
     app.dependency_overrides[get_answer_cache] = lambda: answer_cache
+    app.dependency_overrides[get_usage_limiter] = lambda: usage_limiter
 
     yield app
 

@@ -3,6 +3,7 @@ from typing import Optional, Union
 
 from .config import get_settings
 from .services.answer_cache import AnswerCache
+from .services.usage_limits import UsageLimiter
 from .services.db_client import LambdaRouterClient, RouterClient, build_search_backend
 from .services.llm_client import PROMPT_VERSION, LLMClient
 
@@ -12,6 +13,7 @@ _router_client: Optional[SearchBackend] = None
 _llm_client: Optional[LLMClient] = None
 _semaphore: Optional[asyncio.Semaphore] = None
 _answer_cache: Optional[AnswerCache] = None
+_usage_limiter: Optional[UsageLimiter] = None
 
 
 def get_router_client() -> SearchBackend:
@@ -35,6 +37,30 @@ def get_semaphore() -> asyncio.Semaphore:
         settings = get_settings()
         _semaphore = asyncio.Semaphore(settings.rate_limit_concurrent)
     return _semaphore
+
+
+def get_usage_limiter() -> UsageLimiter:
+    """Per-user limits and the LLM spend budget (services/usage_limits.py).
+    Off in mock mode: no LLM calls, nothing to spend."""
+    global _usage_limiter
+    if _usage_limiter is None:
+        s = get_settings()
+        _usage_limiter = UsageLimiter(
+            enabled=s.usage_limits.lower() != "off" and s.llm_mode != "mock",
+            table_name=s.usage_table or s.answer_cache_table,
+            region=s.aws_region,
+            # Fixed: limits and spend must not reset when the corpus changes.
+            namespace="llm",
+            user_per_hour=s.user_questions_per_hour,
+            user_per_day=s.user_questions_per_day,
+            budget_day_usd=s.llm_budget_daily_usd,
+            budget_month_usd=s.llm_budget_monthly_usd,
+            estimate_usd=s.llm_cost_estimate_usd,
+            price_in_per_mtok=s.llm_price_input_per_mtok,
+            price_out_per_mtok=s.llm_price_output_per_mtok,
+            salt=s.usage_salt,
+        )
+    return _usage_limiter
 
 
 def get_answer_cache() -> AnswerCache:

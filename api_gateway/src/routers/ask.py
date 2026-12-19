@@ -9,12 +9,13 @@ from prometheus_client import Histogram, Counter, Gauge
 from openai import OpenAIError, RateLimitError
 
 from ..config import get_settings
-from ..dependencies import get_answer_cache, get_llm_client, get_router_client, get_semaphore
+from ..dependencies import get_answer_cache, get_llm_client, get_router_client, get_semaphore, get_usage_limiter
 from ..schemas.models import AskRequest, AskResponse, Citation, SearchRequest, SearchResponse
 from ..schemas.models import SearchResult as SearchHit
 from ..services.answer_cache import AnswerCache
 from ..services.db_client import RouterError
 from ..services.llm_client import LLMClient
+from ..services.usage_limits import LimitExceeded, UsageLimiter, client_id, start_meter
 from ..utils.retry import CircuitBreakerOpenError
 from ..utils.auth import verify_api_key
 from ..utils.tracing import start_span, add_span_attributes
@@ -80,6 +81,17 @@ QUERY_EXPANSIONS = Counter(
     ["method"],  # hyde | fallback | off
 )
 
+USAGE_LIMITED = Counter(
+    "api_gateway_usage_limited_total",
+    "Questions refused by the per-user limits or the LLM budget",
+    ["kind"],  # user_hour | user_day | budget_day | budget_month
+)
+
+LLM_SPEND = Counter(
+    "api_gateway_llm_spend_usd_total",
+    "Estimated LLM spend in USD (token usage x configured prices)",
+)
+
 FOLLOW_UPS = Counter(
     "api_gateway_follow_up_total",
     "Follow-up questions, by how the search query was obtained",
@@ -132,6 +144,45 @@ def _error(status: int, detail: str, error_type: str, retry_after: Optional[int]
     return HTTPException(status_code=status, detail=detail, headers=headers)
 
 
+_request_context_checked = False
+
+
+def _warn_if_no_request_context(request: Request) -> None:
+    """On Lambda, per-user identity comes from the Function URL's request
+    context. Without it every caller shares the adapter's local address, so
+    per-user limits would act as one global limit: say so once per instance."""
+    global _request_context_checked
+    if _request_context_checked:
+        return
+    _request_context_checked = True
+    import os
+
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        if "x-amzn-request-context" in request.headers:
+            logger.warning("usage limits: per-user identity from the Lambda request context")
+        else:
+            logger.warning("usage limits: no x-amzn-request-context header; per-user limits are shared")
+
+
+async def _reserve(limiter: UsageLimiter, request: Request):
+    """Per-user limits and the LLM budget, checked after a cache miss (cached
+    answers cost nothing). Raises a 429 HTTPException when a limit is hit."""
+    host = request.client.host if request.client else ""
+    _warn_if_no_request_context(request)
+    try:
+        return await limiter.reserve(client_id(request.headers, host, limiter.salt))
+    except LimitExceeded as e:
+        USAGE_LIMITED.labels(kind=e.kind).inc()
+        raise _error(429, e.message, e.kind, retry_after=e.retry_after)
+
+
+async def _settle(limiter: UsageLimiter, reservation, usage) -> None:
+    try:
+        LLM_SPEND.inc(await limiter.settle(reservation, usage))
+    except Exception as e:  # accounting must never fail an answer
+        logger.warning(f"LLM spend accounting failed: {e}")
+
+
 def _from_cache(payload: dict, ask_request: AskRequest, start_time: float) -> AskResponse:
     total_latency = (time.perf_counter() - start_time) * 1000
     REQUEST_RATE.labels(method="POST", endpoint="/ask", status="200").inc()
@@ -158,6 +209,7 @@ async def ask_question(
     llm_client: LLMClient = Depends(get_llm_client),
     semaphore: asyncio.Semaphore = Depends(get_semaphore),
     answer_cache: AnswerCache = Depends(get_answer_cache),
+    limiter: UsageLimiter = Depends(get_usage_limiter),
 ):
     start_time = time.perf_counter()
     settings = get_settings()
@@ -176,11 +228,16 @@ async def ask_question(
             return _from_cache(cached, ask_request, start_time)
         CACHE_RESULTS.labels(result="miss").inc()
 
-    # 2. Bounded concurrency with fail-fast: under overload a quick 503 keeps
+    # 2. Per-user limits and the LLM budget (only questions that reach the LLM).
+    reservation = await _reserve(limiter, request)
+    usage = start_meter()
+
+    # 3. Bounded concurrency with fail-fast: under overload a quick 503 keeps
     #    the service responsive instead of queueing requests into timeouts.
     try:
         await asyncio.wait_for(semaphore.acquire(), timeout=settings.queue_timeout_seconds)
     except asyncio.TimeoutError:
+        await _settle(limiter, reservation, usage)
         raise _error(503, "Server busy, please retry", "server_busy", retry_after=1)
 
     try:
@@ -260,6 +317,7 @@ async def ask_question(
 
     finally:
         semaphore.release()
+        await _settle(limiter, reservation, usage)
 
 
 def _ask_failure(e: Exception) -> HTTPException:
@@ -399,6 +457,7 @@ async def ask_stream(
     llm_client: LLMClient = Depends(get_llm_client),
     semaphore: asyncio.Semaphore = Depends(get_semaphore),
     answer_cache: AnswerCache = Depends(get_answer_cache),
+    limiter: UsageLimiter = Depends(get_usage_limiter),
 ):
     """Answer a question as a stream of Server-Sent Events.
 
@@ -434,11 +493,19 @@ async def ask_stream(
                 return
             CACHE_RESULTS.labels(result="miss").inc()
 
+        try:
+            reservation = await _reserve(limiter, request)
+        except HTTPException as e:
+            yield _sse_error(e)
+            return
+        usage = start_meter()
+
         # Acquired inside the generator, so a client that disconnects before
         # the stream starts never holds (or leaks) a slot.
         try:
             await asyncio.wait_for(semaphore.acquire(), timeout=settings.queue_timeout_seconds)
         except asyncio.TimeoutError:
+            await _settle(limiter, reservation, usage)
             yield _sse_error(_error(503, "Server busy, please retry", "server_busy", retry_after=1))
             return
 
@@ -519,6 +586,7 @@ async def ask_stream(
             if answer_stream is not None:
                 await answer_stream.aclose()
             semaphore.release()
+            await _settle(limiter, reservation, usage)
 
     return StreamingResponse(
         events(),

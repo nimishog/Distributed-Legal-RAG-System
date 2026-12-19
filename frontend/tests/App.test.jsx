@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import App from '../src/App';
 import LandingPage, { HERO_PHRASES, HERO_PREFIX, HERO_TEXT, caretIndex } from '../src/pages/LandingPage';
-import MessageBubble from '../src/components/MessageBubble';
+import MessageBubble, { formatWait } from '../src/components/MessageBubble';
 import { apiClient } from '../src/api/axios_client';
 import { THEME_STORAGE_KEY, getInitialTheme } from '../src/lib/theme';
 
@@ -221,6 +221,13 @@ describe('assistant message', () => {
     // After the answer text, not before it.
     const answer = screen.getByText(/The prosecution must prove/);
     expect(answer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('formats long waits from usage limits readably', () => {
+    expect(formatWait(5)).toBe('5s');
+    expect(formatWait(600)).toBe('10 min');
+    expect(formatWait(3 * 3600)).toBe('3 h');
+    expect(formatWait(3 * 86400)).toBe('3 days');
   });
 
   it('shows no notice for a grounded answer, or one from an older server without the flag', () => {
