@@ -3,6 +3,9 @@ from typing import Optional, Union
 
 from .config import get_settings
 from .services.answer_cache import AnswerCache
+import logging
+
+from .services.client_rate_limit import ClientRateLimiter
 from .services.usage_limits import UsageLimiter
 from .services.db_client import LambdaRouterClient, RouterClient, build_search_backend
 from .services.llm_client import PROMPT_VERSION, LLMClient
@@ -14,6 +17,9 @@ _llm_client: Optional[LLMClient] = None
 _semaphore: Optional[asyncio.Semaphore] = None
 _answer_cache: Optional[AnswerCache] = None
 _usage_limiter: Optional[UsageLimiter] = None
+_client_limiter: Optional[ClientRateLimiter] = None
+
+logger = logging.getLogger(__name__)
 
 
 def get_router_client() -> SearchBackend:
@@ -58,9 +64,38 @@ def get_usage_limiter() -> UsageLimiter:
             estimate_usd=s.llm_cost_estimate_usd,
             price_in_per_mtok=s.llm_price_input_per_mtok,
             price_out_per_mtok=s.llm_price_output_per_mtok,
-            salt=s.usage_salt,
+            salt=resolve_usage_salt(s),
         )
     return _usage_limiter
+
+
+def resolve_usage_salt(settings, ssm_client=None) -> str:
+    """The salt for hashing client IPs: from SSM when configured (the
+    deployed stack), else USAGE_SALT. If SSM cannot be read, the configured
+    salt is used and an error logged: limits keep working either way."""
+    name = settings.usage_salt_ssm_param
+    if not name:
+        return settings.usage_salt
+    try:
+        if ssm_client is None:
+            import boto3
+
+            ssm_client = boto3.client("ssm", region_name=settings.aws_region)
+        value = ssm_client.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
+        if value:
+            return value
+        logger.error("Usage salt parameter %s is empty; using the configured salt", name)
+    except Exception as e:
+        logger.error(f"Could not read the usage salt from SSM ({name}); using the configured salt: {e}")
+    return settings.usage_salt
+
+
+def get_client_limiter() -> ClientRateLimiter:
+    """Per-client requests per minute across /api (services/client_rate_limit.py)."""
+    global _client_limiter
+    if _client_limiter is None:
+        _client_limiter = ClientRateLimiter(get_settings().client_requests_per_minute)
+    return _client_limiter
 
 
 def get_answer_cache() -> AnswerCache:

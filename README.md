@@ -275,7 +275,7 @@ and charged to the budget, with the cost of each question reserved before
 any call, so concurrent requests cannot overshoot it. Over a limit,
 `/api/ask` returns **429** with `Retry-After` and a message saying which
 limit applies (the stream sends an `error` event). Cached answers and
-`/api/search` are free and never limited. A new question costs about
+`/api/search` use no LLM budget. A new question costs about
 $0.0055 at Gemini 3.8 Flash's 2027 prices: roughly 180 a month. A refused
 question never uses up the reader's allowance (its counters are rolled
 back). If the counters themselves are unavailable, new questions are refused
@@ -283,6 +283,15 @@ with a 503 rather than allowed unmetered (fail closed); cached answers still
 work. `GET /api/quota` reports a caller's remaining questions without using
 any. Real-DynamoDB concurrency tests:
 `LIMITS_IT_TABLE=<table> pytest api_gateway/tests/test_usage_limits_dynamodb.py`.
+
+**Compute limits (public demo).** Cached answers and `/api/search` cost no
+LLM tokens but still run Lambda, so production also caps compute: the
+gateway has **10 reserved concurrent instances** (Lambda answers 429 beyond
+that, which bounds the worst case at about $1 an hour), and each client may
+make **120 requests a minute** across `/api` (429 with `Retry-After`). Both
+apply to the prod stack only; the load-test stack is unlimited. Clients are
+identified by a salted hash of their IP; the salt is a random SecureString in
+SSM Parameter Store (`/legal-rag/usage_salt`), never the public default.
 
 **Follow-up questions.** Both `/api/ask` endpoints accept the earlier turns:
 `{"question": "...", "history": [{"question": "...", "answer": "..."}]}` (the
@@ -373,6 +382,8 @@ Consistent hashing details:
 | `OPENAI_MODEL` / `LLM_BASE_URL` | `gpt-4o-mini` / _(empty)_ | Answer model and its OpenAI-compatible endpoint (empty = OpenAI). Gemini API (`https://generativelanguage.googleapis.com/v1beta/openai/`, Google AI Studio key in `OPENAI_API_KEY`): prod uses `gemini-3.8-flash` (thinking set to low automatically); Gemma 4 `gemma-4-26b-a4b-it` also works (thinking off). On AWS: repository variables `LLM_MODEL` / `LLM_BASE_URL`. The provider's tokens-per-minute quota caps new questions per minute; repeats come from the answer cache. |
 | `USAGE_LIMITS` | `on` | Per-user limits and the LLM spend cap below (off in `LLM_MODE=mock`). Only questions that reach the LLM count: cached answers and `/api/search` are free. Over a limit: HTTP 429 with `Retry-After` (an `error` event in the stream). |
 | `USER_QUESTIONS_PER_HOUR` / `_PER_DAY` | `6` / `15` | New questions per user (salted hash of the client IP from the Lambda request context, never `X-Forwarded-For`). |
+| `CLIENT_REQUESTS_PER_MINUTE` | `0` (off) | Requests per minute per client across `/api`, counted per instance; 120 in prod (`ClientRequestsPerMinute` stack parameter). Over it: 429 with `Retry-After`. |
+| `USAGE_SALT` / `USAGE_SALT_SSM_PARAM` | `legal-rag` / _(empty)_ | Salt for hashing client IPs. The default is public, so the stack reads a random SecureString from SSM (`/legal-rag/usage_salt`); if that read fails it falls back and logs an error. |
 | `LLM_BUDGET_MONTHLY_USD` / `LLM_BUDGET_DAILY_USD` | `1.00` / `0.10` | Hard caps on LLM spend per UTC month and day (stack parameters `LlmBudgetMonthlyUsd` / `LlmBudgetDailyUsd`). Each question reserves `LLM_COST_ESTIMATE_USD` (0.01) atomically in DynamoDB, then settles at its real token cost. |
 | `LLM_PRICE_INPUT_PER_MTOK` / `_OUTPUT_PER_MTOK` | `1.50` / `7.50` | Prices used for the spend cap: Gemini 3.8 Flash's standard rates from 2027-01-01 (thinking tokens count as output). Update them if you change model. |
 | `OPENAI_MAX_TOKENS` | `500` | Output-token cap per answer (thinking included). An answer that hits it is returned with `truncated: true` and labelled "Answer cut short" in the UI. Raising it lets long answers finish, at a higher cost per answer. |

@@ -9,7 +9,15 @@ from prometheus_client import Histogram, Counter, Gauge
 from openai import OpenAIError, RateLimitError
 
 from ..config import get_settings
-from ..dependencies import get_answer_cache, get_llm_client, get_router_client, get_semaphore, get_usage_limiter
+from ..dependencies import (
+    get_answer_cache,
+    get_client_limiter,
+    get_llm_client,
+    get_router_client,
+    get_semaphore,
+    get_usage_limiter,
+)
+from ..services.client_rate_limit import ClientRateLimiter
 from ..schemas.models import AskRequest, AskResponse, Citation, SearchRequest, SearchResponse
 from ..schemas.models import SearchResult as SearchHit
 from ..services.answer_cache import AnswerCache
@@ -22,7 +30,28 @@ from ..utils.tracing import start_span, add_span_attributes
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["ask"], dependencies=[Depends(verify_api_key)])
+async def limit_client(
+    request: Request,
+    limiter: ClientRateLimiter = Depends(get_client_limiter),
+    usage: UsageLimiter = Depends(get_usage_limiter),
+):
+    """Requests per minute per client, before any work is done. Applies to
+    every /api route, cached answers and /api/search included: they cost no
+    LLM tokens but still cost compute."""
+    if not limiter.enabled:
+        return
+    host = request.client.host if request.client else ""
+    wait = limiter.check(client_id(request.headers, host, usage.salt))
+    if wait is not None:
+        USAGE_LIMITED.labels(kind="client_rate").inc()
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests from your address. Please wait a moment and try again.",
+            headers={"Retry-After": str(wait)},
+        )
+
+
+router = APIRouter(prefix="/api", tags=["ask"], dependencies=[Depends(verify_api_key), Depends(limit_client)])
 
 # RED Metrics (Rate, Errors, Duration)
 REQUEST_RATE = Counter(
@@ -84,7 +113,7 @@ QUERY_EXPANSIONS = Counter(
 USAGE_LIMITED = Counter(
     "api_gateway_usage_limited_total",
     "Questions refused by the per-user limits or the LLM budget",
-    ["kind"],  # user_hour | user_day | budget_day | budget_month | unavailable
+    ["kind"],  # user_hour | user_day | budget_day | budget_month | unavailable | client_rate
 )
 
 LLM_SPEND = Counter(

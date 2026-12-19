@@ -54,6 +54,15 @@ Parameters:
     Type: String
     Default: /legal-rag/openai_api_key
     Description: SSM SecureString parameter holding the API key for the LLM provider (OpenAI, or Google AI Studio for Gemma).
+  UsageSaltParameter:
+    Type: String
+    Default: /legal-rag/usage_salt
+    Description: SSM SecureString holding the random salt for hashing client IPs (per-user limits). Create it once; if it is missing the gateway falls back to the public default salt and logs an error.
+  ClientRequestsPerMinute:
+    Type: Number
+    Default: 120
+    MinValue: 0
+    Description: Requests per minute per client (salted IP) across /api, per gateway instance, in the prod stage; 0 = off. Other stages (loadtest) are never limited.
   CorsOrigin:
     Type: String
     Default: https://distributed-legal-rag.vercel.app
@@ -290,6 +299,10 @@ Resources:
           OPENAI_MODEL: !Ref LlmModel
           LLM_BASE_URL: !Ref LlmBaseUrl
           OPENAI_API_KEY_SSM_PARAM: !Ref OpenAIKeyParameter
+          USAGE_SALT_SSM_PARAM: !Ref UsageSaltParameter
+          # Caps what one caller can cost (cached answers and /api/search
+          # included). Prod only: load tests drive one IP at 2,000 req/s.
+          CLIENT_REQUESTS_PER_MINUTE: !If [IsProd, !Ref ClientRequestsPerMinute, "0"]
           # CORS is configured on the Function URL below; app-level CORS off.
           CORS_MODE: none
           EXPOSE_SYSTEM_HEALTH: "false"
@@ -317,7 +330,9 @@ Resources:
               Resource: !GetAtt AnswerCacheTable.Arn
             - Effect: Allow
               Action: ssm:GetParameter
-              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OpenAIKeyParameter}
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OpenAIKeyParameter}
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${UsageSaltParameter}
 
   # ------------------------------------------------------------------- logs
   GatewayLogGroup:

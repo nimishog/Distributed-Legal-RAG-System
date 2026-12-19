@@ -67,7 +67,15 @@ class Settings(BaseSettings):
     # output), so the budget holds when the introductory pricing ends.
     usage_limits: str = Field(default="on", alias="USAGE_LIMITS")  # on | off
     usage_table: str = Field(default="", alias="USAGE_TABLE")
+    # Salt for hashing client IPs. The default is public (it is in this
+    # repository), so deployments keep a random one in SSM Parameter Store
+    # (SecureString), read once at startup; it takes precedence when set.
     usage_salt: str = Field(default="legal-rag", alias="USAGE_SALT")
+    usage_salt_ssm_param: str = Field(default="", alias="USAGE_SALT_SSM_PARAM")
+    # Requests per minute per client (salted IP) across /api, per instance;
+    # 0 = off. Caps what one caller can cost; prod sets it, the local stack
+    # and the load-test stack leave it off.
+    client_requests_per_minute: int = Field(default=0, alias="CLIENT_REQUESTS_PER_MINUTE")
     user_questions_per_hour: int = Field(default=6, alias="USER_QUESTIONS_PER_HOUR")
     user_questions_per_day: int = Field(default=15, alias="USER_QUESTIONS_PER_DAY")
     llm_budget_monthly_usd: float = Field(default=1.00, alias="LLM_BUDGET_MONTHLY_USD")

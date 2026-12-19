@@ -267,6 +267,23 @@ Check Cost Explorer the next day.
   (an office or campus network) share these limits, and changing IP resets
   them. They are fair-use limits, not authentication; the spend cap is the
   hard guarantee.
+* **Compute caps:** the LLM budget does not cover cached answers or
+  `/api/search`, which still run Lambda. The prod gateway therefore has 10
+  reserved concurrent instances (repository variable
+  `PROD_GATEWAY_CONCURRENCY`; requests beyond them get 429 at once), which
+  bounds the worst case at roughly $1 an hour, and each client may make 120
+  requests a minute across `/api` (`ClientRequestsPerMinute`, per instance;
+  429 with `Retry-After`). With few instances, one caller cannot spread
+  across many counters. Prod only: the load-test stack is never limited.
+* **IP salt:** client IPs are hashed with a random salt kept as an SSM
+  SecureString (`UsageSaltParameter`, default `/legal-rag/usage_salt`), so
+  stored hashes cannot be reversed with the public default salt. Create it
+  once:
+  ```bash
+  aws ssm put-parameter --region ap-south-1 --name /legal-rag/usage_salt \
+    --type SecureString --value "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  ```
+  If it is missing the gateway logs an error and uses the default salt.
 * **Budget alert:** sends email at 80 % of actual spend and 100 % of
   forecast. Created by the prod stack when `BUDGET_EMAIL` is set.
 * **Kill switch:** throttles all traffic instantly. Undo by redeploying.
