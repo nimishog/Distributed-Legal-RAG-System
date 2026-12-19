@@ -216,36 +216,49 @@ class UsageLimiter:
         w = _windows(now)
         expiry = int(now) + 40 * 86400  # counters outlive their window, then expire (TTL)
 
+        # Every counter taken here is given back if a later check refuses, so
+        # a refused question never uses up the reader's allowance.
+        taken = []  # (pk, field, amount)
+
+        async def refuse(exc: LimitExceeded):
+            for pk, field_name, amount in reversed(taken):
+                await self._add(pk, field_name, -amount, None, expiry)
+            raise exc
+
+        period = {"hour": "this hour", "day": "today"}
         for kind, limit in (("hour", self.user_per_hour), ("day", self.user_per_day)):
             if limit <= 0:
                 continue
             window, left = w[kind]
-            if not await self._add(self._pk("user", user, kind, window), "n", 1, limit, expiry):
-                raise LimitExceeded(
+            pk = self._pk("user", user, kind, window)
+            if not await self._add(pk, "n", 1, limit, expiry):
+                await refuse(LimitExceeded(
                     f"user_{kind}",
-                    f"You have asked {limit} new questions this {kind}, the limit for this free demo. "
+                    f"You have asked {limit} new questions {period[kind]}, the limit for this free demo. "
                     "Questions others have already asked still answer instantly.",
                     left,
-                )
+                ))
+            taken.append((pk, "n", 1))
 
         day, day_left = w["day"]
         month, month_left = w["month"]
         est = self.estimate_micro
-        if not await self._add(self._pk("spend", "day", day), "micro", est, self.budget_day_micro, expiry):
-            raise LimitExceeded(
+        day_pk = self._pk("spend", "day", day)
+        if not await self._add(day_pk, "micro", est, self.budget_day_micro, expiry):
+            await refuse(LimitExceeded(
                 "budget_day",
-                "The demo's AI budget for today is used up. Cached answers and search still work; "
+                "The demo's AI budget for today is used up. Questions already asked still answer; "
                 "new questions open again tomorrow (UTC).",
                 day_left,
-            )
+            ))
+        taken.append((day_pk, "micro", est))
         if not await self._add(self._pk("spend", "month", month), "micro", est, self.budget_month_micro, expiry):
-            await self._add(self._pk("spend", "day", day), "micro", -est, None, expiry)
-            raise LimitExceeded(
+            await refuse(LimitExceeded(
                 "budget_month",
-                "The demo's AI budget for this month is used up. Cached answers and search still work; "
+                "The demo's AI budget for this month is used up. Questions already asked still answer; "
                 "new questions open again next month.",
                 month_left,
-            )
+            ))
         return Reservation(reserved_micro=est, day_key=day, month_key=month)
 
     async def _get(self, pk: str, field_name: str) -> int:

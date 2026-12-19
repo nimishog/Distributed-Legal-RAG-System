@@ -202,3 +202,92 @@ async def test_status_with_dynamodb_reads_counters():
     await lim.reserve("u")
     await lim.reserve("u")
     assert (await lim.status("u"))["hour"]["used"] == 2
+
+
+# -- failure handling and windows ----------------------------------------------------
+
+class BrokenDynamo:
+    def update_item(self, **kw):
+        raise RuntimeError("DynamoDB unavailable")
+
+    def get_item(self, **kw):
+        raise RuntimeError("DynamoDB unavailable")
+
+
+@pytest.mark.asyncio
+async def test_limiter_fails_closed_when_counters_are_unavailable(test_app, async_client, mock_llm_client):
+    from src.dependencies import get_usage_limiter
+
+    broken = limiter(table_name="t", dynamodb_client=BrokenDynamo())
+    test_app.dependency_overrides[get_usage_limiter] = lambda: broken
+    r = await async_client.post("/api/ask", json={"question": "What is burglary?"})
+    assert r.status_code == 503 and "paused" in r.json()["detail"]
+    assert int(r.headers["Retry-After"]) == 30
+    mock_llm_client.generate_answer.assert_not_called()  # no LLM spend
+    s = await async_client.post("/api/ask/stream", json={"question": "What is arson?"})
+    assert "event: error" in s.text and '"status":503' in s.text
+    q = await async_client.get("/api/quota")
+    assert q.status_code == 200 and q.json() == {"enabled": False}
+
+
+@pytest.mark.asyncio
+async def test_cached_answers_still_work_when_counters_are_down(test_app, async_client):
+    from src.dependencies import get_usage_limiter
+
+    first = await async_client.post("/api/ask", json={"question": "What is theft?"})
+    assert first.status_code == 200
+    test_app.dependency_overrides[get_usage_limiter] = lambda: limiter(table_name="t", dynamodb_client=BrokenDynamo())
+    again = await async_client.post("/api/ask", json={"question": "What is theft?"})
+    assert again.status_code == 200 and again.json()["cached"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_new_month_and_day_start_with_fresh_budgets():
+    now = {"t": 1798761599}  # 2026-12-31T23:59:59Z
+    lim = limiter(user_per_hour=100, user_per_day=100, budget_day_usd=0.02, budget_month_usd=0.02,
+                  clock=lambda: now["t"])
+    await lim.reserve("a")
+    await lim.reserve("b")
+    with pytest.raises(LimitExceeded):
+        await lim.reserve("c")
+    now["t"] += 2  # 2027-01-01T00:00:01Z
+    await lim.reserve("c")
+
+
+@pytest.mark.asyncio
+async def test_different_ips_have_separate_allowances():
+    import json as _json
+
+    lim = limiter(user_per_hour=1, budget_day_usd=1.0)
+    ctx = lambda ip: {"x-amzn-request-context": _json.dumps({"http": {"sourceIp": ip}})}
+    await lim.reserve(client_id(ctx("203.0.113.1"), "", "s"))
+    await lim.reserve(client_id(ctx("203.0.113.2"), "", "s"))
+    with pytest.raises(LimitExceeded):
+        await lim.reserve(client_id(ctx("203.0.113.1"), "", "s"))
+
+
+
+@pytest.mark.asyncio
+async def test_a_refused_question_does_not_use_up_the_allowance():
+    # The shared budget is full: the reader is refused, but keeps all 3 questions.
+    lim = limiter(user_per_hour=3, user_per_day=5, budget_day_usd=0.01)
+    await lim.reserve("someone-else")
+    for _ in range(4):
+        with pytest.raises(LimitExceeded) as e:
+            await lim.reserve("reader")
+        assert e.value.kind == "budget_day"
+    assert (await lim.status("reader"))["hour"]["used"] == 0
+    assert (await lim.status("reader"))["day"]["used"] == 0
+
+
+@pytest.mark.asyncio
+async def test_day_refusal_gives_back_the_hour():
+    now = {"t": NOON}
+    lim = limiter(user_per_hour=3, user_per_day=3, budget_day_usd=1.0, clock=lambda: now["t"])
+    for _ in range(3):
+        await lim.reserve("u")
+    now["t"] += 3600  # a new hour, same day: the day limit refuses
+    with pytest.raises(LimitExceeded) as e:
+        await lim.reserve("u")
+    assert e.value.kind == "user_day" and "today" in e.value.message
+    assert (await lim.status("u"))["hour"]["used"] == 0

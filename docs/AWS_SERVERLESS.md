@@ -257,6 +257,11 @@ Check Cost Explorer the next day.
   work. Change the caps with the `LlmBudgetMonthlyUsd` / `LlmBudgetDailyUsd`
   stack parameters. Measured: ~$0.0055 per new question (2027 prices), so
   $1 is ~180 new questions a month.
+* **Fail closed:** if DynamoDB cannot be reached, new questions get a 503
+  (no LLM call); cached answers keep working. Verified against the real table
+  under concurrency (60 parallel requests on a $0.10 day: exactly 10 allowed;
+  25 parallel requests from one user: exactly 6), see
+  `api_gateway/tests/test_usage_limits_dynamodb.py`.
 * **Per-user limits:** 6 new questions per hour and 15 per day per client IP
   (salted hash, from the Lambda request context). Users behind one public IP
   (an office or campus network) share these limits, and changing IP resets

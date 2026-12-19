@@ -84,7 +84,7 @@ QUERY_EXPANSIONS = Counter(
 USAGE_LIMITED = Counter(
     "api_gateway_usage_limited_total",
     "Questions refused by the per-user limits or the LLM budget",
-    ["kind"],  # user_hour | user_day | budget_day | budget_month
+    ["kind"],  # user_hour | user_day | budget_day | budget_month | unavailable
 )
 
 LLM_SPEND = Counter(
@@ -174,6 +174,18 @@ async def _reserve(limiter: UsageLimiter, request: Request):
     except LimitExceeded as e:
         USAGE_LIMITED.labels(kind=e.kind).inc()
         raise _error(429, e.message, e.kind, retry_after=e.retry_after)
+    except Exception as e:
+        # Fail closed: without the counters the budget cannot be enforced, so
+        # no LLM call is made. Cached answers (checked before this) still work.
+        USAGE_LIMITED.labels(kind="unavailable").inc()
+        logger.error(f"Usage limits unavailable, refusing new questions: {e}")
+        raise _error(
+            503,
+            "New questions are paused for a moment: the usage counters are unavailable. "
+            "Questions already asked still answer.",
+            "limits_unavailable",
+            retry_after=30,
+        )
 
 
 async def _settle(limiter: UsageLimiter, reservation, usage) -> None:

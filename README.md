@@ -275,7 +275,13 @@ any call, so concurrent requests cannot overshoot it. Over a limit,
 `/api/ask` returns **429** with `Retry-After` and a message saying which
 limit applies (the stream sends an `error` event). Cached answers and
 `/api/search` are free and never limited. A new question costs about
-$0.0055 at Gemini 3.8 Flash's 2027 prices: roughly 180 a month.
+$0.0055 at Gemini 3.8 Flash's 2027 prices: roughly 180 a month. A refused
+question never uses up the reader's allowance (its counters are rolled
+back). If the counters themselves are unavailable, new questions are refused
+with a 503 rather than allowed unmetered (fail closed); cached answers still
+work. `GET /api/quota` reports a caller's remaining questions without using
+any. Real-DynamoDB concurrency tests:
+`LIMITS_IT_TABLE=<table> pytest api_gateway/tests/test_usage_limits_dynamodb.py`.
 
 **Follow-up questions.** Both `/api/ask` endpoints accept the earlier turns:
 `{"question": "...", "history": [{"question": "...", "answer": "..."}]}` (the
