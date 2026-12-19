@@ -178,6 +178,8 @@ export function useConversations(onReachedBackend) {
                   // false = not answered by the Charge Book: a general answer
                   // from the model. Absent (older servers) counts as grounded.
                   grounded: data.grounded !== false,
+                  // The model stopped at the output-length limit mid-answer.
+                  truncated: data.truncated === true,
                   pending: false,
                   streaming: false,
                 });

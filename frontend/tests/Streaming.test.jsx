@@ -320,9 +320,9 @@ describe('retry after a failed answer', () => {
 
   it('counts down when the server asks to wait (e.g. circuit open)', async () => {
     await askAndFail(1);
-    const button = screen.getByRole('button', { name: 'Retry in 1 second' });
+    const button = screen.getByRole('button', { name: 'Retry in 1 sec' });
     expect(button).toBeDisabled();
-    expect(button).toHaveTextContent('Retry in 1s');
+    expect(button).toHaveTextContent('Retry in 1 sec');
     // Real time: enabled once the server's wait has passed.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Retry this question' })).toBeEnabled(), {
       timeout: 2500,

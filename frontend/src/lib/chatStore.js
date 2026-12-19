@@ -30,7 +30,7 @@ export function cleanTitle(title) {
 // Fields worth keeping (no timers, live-stream state or animation flags).
 const KEEP = [
   'id', 'role', 'content', 'question', 'citations', 'model', 'cached', 'partial', 'isError',
-  'searchLatencyMs', 'llmLatencyMs', 'totalLatencyMs', 'standaloneQuestion', 'grounded',
+  'searchLatencyMs', 'llmLatencyMs', 'totalLatencyMs', 'standaloneQuestion', 'grounded', 'truncated',
 ];
 
 /** Messages as stored. An answer still in progress is saved as interrupted,

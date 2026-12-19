@@ -223,11 +223,26 @@ describe('assistant message', () => {
     expect(answer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('formats long waits from usage limits readably', () => {
-    expect(formatWait(5)).toBe('5s');
+  it('formats waits in readable units, up to two of them', () => {
+    expect(formatWait(5)).toBe('5 sec');
+    expect(formatWait(59)).toBe('59 sec');
+    expect(formatWait(90)).toBe('1 min 30 sec');
     expect(formatWait(600)).toBe('10 min');
-    expect(formatWait(3 * 3600)).toBe('3 h');
-    expect(formatWait(3 * 86400)).toBe('3 days');
+    expect(formatWait(3599)).toBe('60 min');
+    expect(formatWait(3600)).toBe('1 h');
+    expect(formatWait(4800)).toBe('1 h 20 min');
+    expect(formatWait(86400)).toBe('1 day');
+    expect(formatWait(2 * 86400 + 5 * 3600)).toBe('2 days 5 h');
+  });
+
+  it('says when an answer was cut short at the length limit', () => {
+    render(<MessageBubble message={{ ...message, truncated: true }} index={0} />);
+    expect(screen.getByTestId('truncated-notice')).toHaveTextContent('Answer cut short');
+  });
+
+  it('shows no cut-short notice for a complete answer', () => {
+    render(<MessageBubble message={message} index={0} />);
+    expect(screen.queryByTestId('truncated-notice')).not.toBeInTheDocument();
   });
 
   it('shows no notice for a grounded answer, or one from an older server without the flag', () => {

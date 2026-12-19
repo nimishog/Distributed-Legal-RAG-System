@@ -261,6 +261,12 @@ any answer that cites no passage). The chat UI ends such answers with a
 blue "Outside the Charge Book" note: a general answer from the model,
 uncited and unverified.
 
+**Long answers.** Answers are capped at `OPENAI_MAX_TOKENS` (500) output
+tokens, thinking included. When the model stops at that cap, the response
+has `"truncated": true` and the chat UI ends the answer with an "Answer cut
+short" note, instead of the text silently stopping. This mostly happens on
+out-of-scope requests for long code.
+
 **Usage limits (public demo).** A question that misses the answer cache
 counts against its user's limits (6 per hour, 15 per day, by IP) and the
 LLM budget ($0.10 a day, $1.00 a month). Every LLM call's tokens are priced

@@ -53,6 +53,8 @@ class AskResponse(BaseModel):
     # False: no retrieved passage answered the question, so this is a general
     # answer from the language model without Charge Book citations.
     grounded: bool = True
+    # True: the answer hit the output-token limit and ends mid-way.
+    truncated: bool = False
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 

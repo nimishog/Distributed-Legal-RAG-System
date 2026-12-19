@@ -105,6 +105,26 @@ const StreamingCaret = (
   />
 );
 
+// The model stopped at the output-length limit, so the answer ends mid-way
+// (typically a request for long code, which this app is not built for).
+function TruncatedNotice() {
+  return (
+    <div
+      role="note"
+      className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-3 text-sm leading-6 text-amber-900 dark:border-amber-400/25 dark:bg-amber-400/5 dark:text-amber-200"
+      data-testid="truncated-notice"
+    >
+      <AlertIcon className="mt-1 h-4 w-4 shrink-0 text-amber-500 dark:text-amber-400" />
+      <div>
+        <p className="font-semibold">Answer cut short</p>
+        <p className="text-amber-800/90 dark:text-amber-200/80">
+          This answer reached the length limit and stops mid-way. Ask a narrower question for a complete answer.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 // Shown at the end of an answer that no retrieved passage supports: the
 // model answered from general knowledge, so it carries no citations and has
 // not been checked against the Charge Book.
@@ -173,6 +193,7 @@ function AssistantMessage({ message }) {
           <RichText text={shown} citations={citations} onCite={openCitation} tail={settled ? null : StreamingCaret} />
         </div>
 
+        {settled && message.truncated && <TruncatedNotice />}
         {settled && message.grounded === false && <GeneralAnswerNotice />}
 
         {settled && (
@@ -222,13 +243,27 @@ function useRetryCountdown(retryAfter, failedAt) {
   return left;
 }
 
-// "42s", "12 min", "3 h", "2 days": usage limits can reset hours or days away.
+// A wait in readable units, up to two of them: "45 sec", "12 min",
+// "1 h 20 min", "2 days 5 h". Usage limits can reset hours or days away.
 export function formatWait(seconds) {
-  if (seconds < 90) return `${seconds}s`;
-  if (seconds < 90 * 60) return `${Math.round(seconds / 60)} min`;
-  if (seconds < 36 * 3600) return `${Math.round(seconds / 3600)} h`;
-  const days = Math.round(seconds / 86400);
-  return `${days} day${days === 1 ? '' : 's'}`;
+  const s = Math.max(0, Math.ceil(seconds));
+  const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+  if (s < 60) return `${s} sec`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const rest = s % 60;
+    return m < 5 && rest ? `${m} min ${rest} sec` : `${Math.ceil(s / 60)} min`;
+  }
+  if (s < 86400) {
+    const h = Math.floor(s / 3600);
+    const m = Math.ceil((s % 3600) / 60);
+    if (m === 60) return `${h + 1} h`;
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+  const d = Math.floor(s / 86400);
+  const h = Math.ceil((s % 86400) / 3600);
+  if (h === 24) return plural(d + 1, 'day');
+  return h ? `${plural(d, 'day')} ${h} h` : plural(d, 'day');
 }
 
 function RetryButton({ message, onRetry, disabled }) {
@@ -241,11 +276,7 @@ function RetryButton({ message, onRetry, disabled }) {
       disabled={disabled || waiting}
       className="focus-ring inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-white px-3 py-1.5 text-xs font-medium text-red-700 transition hover:border-red-500/60 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-transparent dark:text-red-300 dark:hover:bg-red-500/10"
       aria-label={
-        waiting
-          ? left < 90
-            ? `Retry in ${left} second${left === 1 ? '' : 's'}`
-            : `Retry in ${formatWait(left)}`
-          : 'Retry this question'
+        waiting ? `Retry in ${formatWait(left)}` : 'Retry this question'
       }
     >
       <RetryIcon className={`h-3.5 w-3.5 ${waiting ? '' : 'transition-transform group-hover:-rotate-45'}`} />

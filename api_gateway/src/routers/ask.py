@@ -198,6 +198,7 @@ def _from_cache(payload: dict, ask_request: AskRequest, start_time: float) -> As
         search_results_count=payload.get("search_results_count", 0),
         cached=True,
         grounded=payload.get("grounded", True),
+        truncated=payload.get("truncated", False),
     )
 
 
@@ -293,6 +294,7 @@ async def ask_question(
                 "model": settings.openai_model,
                 "search_results_count": len(outcome.results),
                 "grounded": llm_response.grounded,
+                "truncated": llm_response.truncated,
             })
 
         return AskResponse(
@@ -307,6 +309,7 @@ async def ask_question(
             cached=False,
             standalone_question=search_query if how == "rewritten" else None,
             grounded=llm_response.grounded,
+            truncated=llm_response.truncated,
         )
 
     except HTTPException:
@@ -560,6 +563,7 @@ async def ask_stream(
                     "model": settings.openai_model,
                     "search_results_count": len(outcome.results),
                     "grounded": llm_response.grounded,
+                    "truncated": llm_response.truncated,
                 })
 
             yield _sse("done", AskResponse(
@@ -574,6 +578,7 @@ async def ask_stream(
                 cached=False,
                 standalone_question=search_query if how == "rewritten" else None,
                 grounded=llm_response.grounded,
+                truncated=llm_response.truncated,
             ).model_dump(mode="json"))
 
         except asyncio.CancelledError:

@@ -26,6 +26,9 @@ class LLMResponse:
     # False: the passages did not answer the question, so the model answered
     # from general knowledge (see GENERAL_MARKER); the UI flags such answers.
     grounded: bool = True
+    # True: the model stopped at the output-token limit (OPENAI_MAX_TOKENS),
+    # so the answer ends mid-way; the UI says so.
+    truncated: bool = False
 
 
 INSUFFICIENT_CONTEXT = "Insufficient context to answer this question."
@@ -38,7 +41,7 @@ GENERAL_MARKER = "[GENERAL]"
 
 # Part of the answer-cache key: bump it whenever the prompt or the context
 # format changes, so answers produced by an older prompt are not served.
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "4"
 
 # The passages are listed in rank order, each with its section title and no
 # score: similarity scores are not confidences, and showing them invites the
@@ -632,6 +635,7 @@ class LLMClient:
                 completion_tokens=completion_tokens,
                 latency_ms=(time.perf_counter() - start_time) * 1000,
                 grounded=is_grounded(answer, marked, citations),
+                truncated=finish_reason == "length",
             ),
         )
 
@@ -683,6 +687,7 @@ class LLMClient:
             completion_tokens=completion_tokens,
             latency_ms=latency_ms,
             grounded=is_grounded(answer, marked, citations),
+            truncated=response.choices[0].finish_reason == "length",
         )
 
     async def close(self):

@@ -89,3 +89,63 @@ async def test_endpoint_returns_grounded_flag_and_caches_it(async_client, mock_l
     assert first["grounded"] is False and first["answer"] == "Paris."
     again = (await async_client.post("/api/ask", json=body)).json()
     assert again["cached"] is True and again["grounded"] is False
+
+
+# -- answers cut off at the output-token limit -------------------------------------
+
+def length_reply(text):
+    r = reply(text)
+    r.choices[0].finish_reason = "length"
+    return r
+
+
+@pytest.mark.asyncio
+async def test_answer_stopped_by_the_token_limit_is_flagged():
+    client = make_client()
+    client.client.chat.completions.create = AsyncMock(return_value=length_reply("Theft requires [1] and"))
+    response = await client.generate_answer("What is theft?", RESULTS)
+    assert response.truncated is True
+    client.client.chat.completions.create = AsyncMock(return_value=reply("Theft requires appropriation [1]."))
+    assert (await client.generate_answer("What is theft?", RESULTS)).truncated is False
+
+
+@pytest.mark.asyncio
+async def test_streamed_answer_stopped_by_the_token_limit_is_flagged():
+    client = make_client()
+
+    def chunk(text=None, finish=None):
+        c = MagicMock()
+        c.usage = None
+        c.choices = [MagicMock()]
+        c.choices[0].delta.content = text
+        c.choices[0].finish_reason = finish
+        return c
+
+    class FakeStream:
+        def __aiter__(self):
+            async def gen():
+                for c in (chunk("[GENERAL]\nimport pygame\n"), chunk("# Move", "length")):
+                    yield c
+            return gen()
+
+        async def close(self):
+            pass
+
+    client.client.chat.completions.create = AsyncMock(return_value=FakeStream())
+    events = [e async for e in client.stream_answer("Build a snake game", RESULTS)]
+    done = events[-1][1]
+    assert done.truncated is True and done.grounded is False
+
+
+@pytest.mark.asyncio
+async def test_endpoint_returns_truncated_and_caches_it(async_client, mock_llm_client):
+    from src.services.llm_client import LLMResponse
+
+    mock_llm_client.generate_answer = AsyncMock(return_value=LLMResponse(
+        answer="import pygame ...", citations=[], prompt_tokens=1, completion_tokens=500,
+        latency_ms=1.0, grounded=False, truncated=True))
+    body = {"question": "Build a snake game"}
+    first = (await async_client.post("/api/ask", json=body)).json()
+    assert first["truncated"] is True
+    again = (await async_client.post("/api/ask", json=body)).json()
+    assert again["cached"] is True and again["truncated"] is True
