@@ -49,6 +49,9 @@ class AskResponse(BaseModel):
     cached: bool = False
     # For a follow-up: the standalone question that was actually searched for.
     standalone_question: Optional[str] = None
+    # False: no retrieved passage answered the question, so this is a general
+    # answer from the language model without Charge Book citations.
+    grounded: bool = True
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 

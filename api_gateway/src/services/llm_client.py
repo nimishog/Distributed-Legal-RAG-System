@@ -22,13 +22,22 @@ class LLMResponse:
     prompt_tokens: int
     completion_tokens: int
     latency_ms: float
+    # False: the passages did not answer the question, so the model answered
+    # from general knowledge (see GENERAL_MARKER); the UI flags such answers.
+    grounded: bool = True
 
 
 INSUFFICIENT_CONTEXT = "Insufficient context to answer this question."
 
+# The model starts its reply with this line when the passages do not answer
+# the question, and then answers from general knowledge without citations.
+# The gateway removes it and returns grounded=false, so the UI can say the
+# answer is not from the Charge Book instead of refusing to answer.
+GENERAL_MARKER = "[GENERAL]"
+
 # Part of the answer-cache key: bump it whenever the prompt or the context
 # format changes, so answers produced by an older prompt are not served.
-PROMPT_VERSION = "2"
+PROMPT_VERSION = "3"
 
 # The passages are listed in rank order, each with its section title and no
 # score: similarity scores are not confidences, and showing them invites the
@@ -45,7 +54,7 @@ RAG_PROMPT_TEMPLATE = """Answer the question using ONLY the numbered passages be
 Rules:
 - Support every legal statement with the number of the passage it comes from, in square brackets, e.g. [2]. Cite several passages as [1][3]. Only cite numbers that appear below.
 - If the question describes a set of facts, identify the relevant offence, defence or jury direction and its elements from the passages, then apply each element to the facts.
-- If the passages do not contain enough information to answer, reply exactly: "{insufficient}"
+- If the passages do not answer the question (it is about another topic, jurisdiction or area of law, or not about law at all), write "{general}" alone on the first line, then answer briefly and helpfully from general knowledge, with no passage citations. Never reply only that the passages lack the information: always give the best answer you can.
 - Be concise: short paragraphs or a list.
 
 {conversation}Passages:
@@ -90,7 +99,7 @@ def build_prompt(question: str, results: List[SearchResult], history: Optional[L
         conversation=conversation,
         context=build_context(results),
         question=question,
-        insufficient=INSUFFICIENT_CONTEXT,
+        general=GENERAL_MARKER,
     )
 
 
@@ -213,6 +222,34 @@ _THOUGHT_BLOCK = re.compile(r"<thought>.*?(</thought>|$)", re.DOTALL | re.IGNORE
 _THOUGHT_OPEN = "<thought>"
 
 
+def split_general_marker(answer: str) -> Tuple[str, bool]:
+    """(answer without the marker, whether the marker was there)."""
+    text = (answer or "").lstrip()
+    if text.upper().startswith(GENERAL_MARKER):
+        return text[len(GENERAL_MARKER):].lstrip(" :\n"), True
+    return answer, False
+
+
+def is_grounded(answer: str, marked_general: bool, citations: list) -> bool:
+    """An answer counts as grounded only if the model did not mark it general,
+    did not refuse, and cites at least one passage: an uncited answer is not
+    backed by the Charge Book, whatever it says."""
+    if marked_general or answer.strip() == INSUFFICIENT_CONTEXT:
+        return False
+    return bool(citations)
+
+
+def visible_answer_text(raw: str) -> str:
+    """visible_stream_text without a leading GENERAL_MARKER: while the first
+    characters could still be the marker, nothing is shown."""
+    text = visible_stream_text(raw)
+    head = text.lstrip()
+    if head and GENERAL_MARKER.startswith(head.upper()):
+        return ""
+    stripped, marked = split_general_marker(text)
+    return stripped if marked else text
+
+
 def visible_stream_text(raw: str) -> str:
     """The part of a partially streamed answer that is safe to show.
 
@@ -260,6 +297,7 @@ _LLM_RETRY = dict(
 )
 
 MOCK_ANSWER = "Mock answer based on retrieved legal context [1]."
+MOCK_GENERAL_ANSWER = "Mock general answer: no retrieved passage covers this question."
 
 # What stream_answer yields: ("delta", text) while the answer streams, then
 # exactly one ("done", LLMResponse).
@@ -398,9 +436,10 @@ class LLMClient:
             answer = MOCK_ANSWER
             citations = self._extract_citations(search_results, answer)
         else:
-            answer = INSUFFICIENT_CONTEXT
+            answer = MOCK_GENERAL_ANSWER
             citations = []
-        return LLMResponse(answer=answer, citations=citations, prompt_tokens=0, completion_tokens=0, latency_ms=0.0)
+        return LLMResponse(answer=answer, citations=citations, prompt_tokens=0, completion_tokens=0, latency_ms=0.0,
+                           grounded=bool(citations))
 
     async def expand_query(self, query: str) -> Tuple[str, str]:
         """The search text: query + a hypothetical answering passage (HyDE).
@@ -548,7 +587,7 @@ class LLMClient:
                 choice = chunk.choices[0]
                 finish_reason = choice.finish_reason or finish_reason
                 raw += choice.delta.content or ""
-                visible = visible_stream_text(raw)
+                visible = visible_answer_text(raw)
                 if len(visible) > len(shown) and visible.startswith(shown):
                     yield ("delta", visible[len(shown):])
                     shown = visible
@@ -566,14 +605,17 @@ class LLMClient:
                 f"{request['model']} returned only reasoning text (finish_reason={finish_reason}); "
                 "raise OPENAI_MAX_TOKENS or disable thinking"
             )
+        answer, marked = split_general_marker(answer)
+        citations = [] if marked else self._extract_citations(search_results, answer)
         yield (
             "done",
             LLMResponse(
                 answer=answer,
-                citations=self._extract_citations(search_results, answer),
+                citations=citations,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 latency_ms=(time.perf_counter() - start_time) * 1000,
+                grounded=is_grounded(answer, marked, citations),
             ),
         )
 
@@ -614,7 +656,8 @@ class LLMClient:
         prompt_tokens = response.usage.prompt_tokens if response.usage else 0
         completion_tokens = response.usage.completion_tokens if response.usage else 0
 
-        citations = self._extract_citations(search_results, answer)
+        answer, marked = split_general_marker(answer)
+        citations = [] if marked else self._extract_citations(search_results, answer)
 
         return LLMResponse(
             answer=answer,
@@ -622,6 +665,7 @@ class LLMClient:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             latency_ms=latency_ms,
+            grounded=is_grounded(answer, marked, citations),
         )
 
     async def close(self):

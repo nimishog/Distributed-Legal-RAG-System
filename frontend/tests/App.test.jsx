@@ -212,4 +212,19 @@ describe('assistant message', () => {
     render(<MessageBubble message={{ ...message, partial: true }} index={0} />);
     expect(screen.getByText(/shards were unavailable/)).toBeInTheDocument();
   });
+
+  it('marks a general answer as outside the Charge Book, at the end of the answer', () => {
+    render(<MessageBubble message={{ ...message, citations: [], grounded: false }} index={0} />);
+    const notice = screen.getByTestId('general-answer-notice');
+    expect(notice).toHaveTextContent('Outside the Charge Book');
+    expect(notice).toHaveTextContent(/general answer from the language model/);
+    // After the answer text, not before it.
+    const answer = screen.getByText(/The prosecution must prove/);
+    expect(answer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows no notice for a grounded answer, or one from an older server without the flag', () => {
+    render(<MessageBubble message={message} index={0} />);
+    expect(screen.queryByTestId('general-answer-notice')).not.toBeInTheDocument();
+  });
 });

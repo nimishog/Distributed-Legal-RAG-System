@@ -189,8 +189,8 @@ def test_follow_ups_may_explain_or_illustrate_but_first_questions_are_unchanged(
     follow_up = build_prompt("give an example", RESULTS, TURNS)
     assert "Hypothetical example" in follow_up
     assert "every legal rule in it must come from the passages" in follow_up
-    # The general rules (and their refusal wording) are the same for both.
+    # The general rules (and the out-of-context rule) are the same for both.
     first = build_prompt("What is theft?", RESULTS)
     assert "Hypothetical example" not in first
-    assert 'If the passages do not contain enough information to answer, reply exactly: "Insufficient context to answer this question."' in first
-    assert 'reply exactly: "Insufficient context to answer this question."' in follow_up
+    assert 'If the passages do not answer the question' in first
+    assert 'write "[GENERAL]" alone on the first line' in first and 'write "[GENERAL]" alone on the first line' in follow_up

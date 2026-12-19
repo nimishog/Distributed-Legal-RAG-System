@@ -145,6 +145,13 @@ export const AlertIcon = icon(
     <path d="M12 16h.01" />
   </>
 );
+export const InfoIcon = icon(
+  <>
+    <circle cx="12" cy="12" r="10" />
+    <path d="M12 16v-4" />
+    <path d="M12 8h.01" />
+  </>
+);
 export const DatabaseIcon = icon(
   <>
     <ellipse cx="12" cy="5" rx="9" ry="3" />

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { LogoMark } from './Brand';
-import { AlertIcon, ChevronDownIcon, RetryIcon, SearchIcon } from './icons';
+import { AlertIcon, ChevronDownIcon, InfoIcon, RetryIcon, SearchIcon } from './icons';
 import CopyButton from './CopyButton';
 import RichText, { tidyPartial } from './RichText';
 import StatusIndicator from './StatusIndicator';
@@ -105,6 +105,28 @@ const StreamingCaret = (
   />
 );
 
+// Shown at the end of an answer that no retrieved passage supports: the
+// model answered from general knowledge, so it carries no citations and has
+// not been checked against the Charge Book.
+function GeneralAnswerNotice() {
+  return (
+    <div
+      role="note"
+      className="mt-4 flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/5 px-3.5 py-3 text-sm leading-6 text-sky-900 dark:border-sky-400/25 dark:bg-sky-400/5 dark:text-sky-200"
+      data-testid="general-answer-notice"
+    >
+      <InfoIcon className="mt-1 h-4 w-4 shrink-0 text-sky-500 dark:text-sky-400" />
+      <div>
+        <p className="font-semibold">Outside the Charge Book</p>
+        <p className="text-sky-800/90 dark:text-sky-200/80">
+          No passage of the Victorian Criminal Charge Book answers this question, so this is a general answer from
+          the language model. It has no citations and may be inaccurate: check it against an authoritative source.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function AssistantMessage({ message }) {
   // null = collapsed, 'all' = every excerpt, a number = that single excerpt.
   const [expanded, setExpanded] = useState(null);
@@ -150,6 +172,8 @@ function AssistantMessage({ message }) {
         <div className="break-words text-[0.95rem] leading-7 text-zinc-800 dark:text-zinc-200">
           <RichText text={shown} citations={citations} onCite={openCitation} tail={settled ? null : StreamingCaret} />
         </div>
+
+        {settled && message.grounded === false && <GeneralAnswerNotice />}
 
         {settled && (
           <div className="animate-fade-in">

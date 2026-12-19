@@ -175,6 +175,9 @@ export function useConversations(onReachedBackend) {
                   cached: data.cached,
                   partial: data.partial,
                   standaloneQuestion: data.standalone_question || null,
+                  // false = not answered by the Charge Book: a general answer
+                  // from the model. Absent (older servers) counts as grounded.
+                  grounded: data.grounded !== false,
                   pending: false,
                   streaming: false,
                 });

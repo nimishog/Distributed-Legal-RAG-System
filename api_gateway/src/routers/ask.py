@@ -146,6 +146,7 @@ def _from_cache(payload: dict, ask_request: AskRequest, start_time: float) -> As
         partial=False,
         search_results_count=payload.get("search_results_count", 0),
         cached=True,
+        grounded=payload.get("grounded", True),
     )
 
 
@@ -234,6 +235,7 @@ async def ask_question(
                 "citations": [c.model_dump(mode="json") for c in llm_response.citations],
                 "model": settings.openai_model,
                 "search_results_count": len(outcome.results),
+                "grounded": llm_response.grounded,
             })
 
         return AskResponse(
@@ -247,6 +249,7 @@ async def ask_question(
             search_results_count=len(outcome.results),
             cached=False,
             standalone_question=search_query if how == "rewritten" else None,
+            grounded=llm_response.grounded,
         )
 
     except HTTPException:
@@ -489,6 +492,7 @@ async def ask_stream(
                     "citations": [c.model_dump(mode="json") for c in llm_response.citations],
                     "model": settings.openai_model,
                     "search_results_count": len(outcome.results),
+                    "grounded": llm_response.grounded,
                 })
 
             yield _sse("done", AskResponse(
@@ -502,6 +506,7 @@ async def ask_stream(
                 search_results_count=len(outcome.results),
                 cached=False,
                 standalone_question=search_query if how == "rewritten" else None,
+                grounded=llm_response.grounded,
             ).model_dump(mode="json"))
 
         except asyncio.CancelledError:

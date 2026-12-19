@@ -383,3 +383,29 @@ describe('sidebar open and close', () => {
     expect(aside.className).toContain('md:w-72');
   });
 });
+
+describe('out-of-context answers', () => {
+  it('flags a general answer at its end and keeps the flag when the chat is reloaded', async () => {
+    const general = sse('status', { stage: 'writing' }) + sse('done', {
+      answer: 'Paris is the capital of France.', citations: [], model: 'gemma-4-26b-a4b-it',
+      search_latency_ms: 1, llm_latency_ms: 1, total_latency_ms: 2, partial: false, cached: false, grounded: false,
+    });
+    global.fetch = vi.fn().mockResolvedValueOnce(streamOf(general));
+    const { unmount } = render(<App />);
+    ask('What is the capital of France?');
+    expect(await chatLog().findByTestId('general-answer-notice')).toHaveTextContent('Outside the Charge Book');
+    unmount();
+
+    render(<App />);
+    expect(await chatLog().findByText('Paris is the capital of France.')).toBeInTheDocument();
+    expect(chatLog().getByTestId('general-answer-notice')).toBeInTheDocument();
+  });
+
+  it('does not flag a grounded answer', async () => {
+    global.fetch = vi.fn().mockResolvedValueOnce(answering('Theft requires appropriation.'));
+    render(<App />);
+    ask('What is theft?');
+    expect(await chatLog().findByText('Theft requires appropriation.')).toBeInTheDocument();
+    expect(chatLog().queryByTestId('general-answer-notice')).not.toBeInTheDocument();
+  });
+});
