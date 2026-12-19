@@ -26,7 +26,7 @@ function Citation({ n, onCite }) {
     <button
       type="button"
       onClick={() => onCite?.(n)}
-      className="focus-ring mx-0.5 inline-block rounded bg-amber-500/15 px-1.5 py-[3px] align-[0.1em] font-mono text-[10.5px] font-medium leading-none text-amber-800 transition hover:bg-amber-500/30 dark:text-amber-300"
+      className="focus-ring mx-0.5 inline-block rounded bg-azure-500/15 px-1.5 py-[3px] align-[0.1em] font-mono text-[10.5px] font-medium leading-none text-azure-800 transition hover:bg-azure-500/30 dark:text-azure-200"
       aria-label={`Show source ${n}`}
     >
       {n}
@@ -44,7 +44,7 @@ function renderInline(text, known, onCite, keyPrefix) {
     const key = `${keyPrefix}-${i++}`;
     if (token.startsWith('**')) {
       out.push(
-        <strong key={key} className="font-semibold text-zinc-900 dark:text-white">
+        <strong key={key} className="font-semibold text-ink-900 dark:text-white">
           {renderInline(token.slice(2, -2), known, onCite, key)}
         </strong>
       );
@@ -111,7 +111,7 @@ function RichText({ text, citations = [], onCite, tail = null }) {
       return (
         <Tag
           key={b}
-          className={`my-2 space-y-1.5 pl-5 ${block.ordered ? 'list-decimal' : 'list-disc'} marker:text-zinc-400 dark:marker:text-zinc-500`}
+          className={`my-2 space-y-1.5 pl-5 ${block.ordered ? 'list-decimal' : 'list-disc'} marker:text-ink-400 dark:marker:text-ink-500`}
         >
           {block.items.map((item, i) => (
             <li key={i} className={item.level ? 'ml-5' : undefined}>

@@ -3,16 +3,14 @@
 @tailwind utilities;
 
 :root {
-  --grid-line: rgb(24 24 27 / 0.06);
-  --scrollbar: #d4d4d8;
-  --shimmer-base: #a1a1aa;
-  --shimmer-peak: #18181b;
+  --scrollbar: #cdd4dc;
+  --shimmer-base: #959dab;
+  --shimmer-peak: #121317;
 }
 
 .dark {
-  --grid-line: rgb(255 255 255 / 0.05);
-  --scrollbar: #3f3f46;
-  --shimmer-base: #71717a;
+  --scrollbar: #3a3d44;
+  --shimmer-base: #737987;
   --shimmer-peak: #ffffff;
 }
 
@@ -22,34 +20,35 @@
   }
 
   body {
-    @apply bg-white text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100;
-    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    @apply bg-white text-ink-900 antialiased dark:bg-ink-950 dark:text-ink-100;
+    caret-color: theme('colors.azure.500');
   }
 
   ::selection {
-    @apply bg-amber-400/30;
+    @apply bg-azure-400/30;
   }
 }
 
 @layer components {
   .focus-ring {
-    @apply focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-zinc-950;
+    @apply focus:outline-none focus-visible:ring-2 focus-visible:ring-azure-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-ink-950;
   }
 
-  .text-gradient {
-    @apply bg-gradient-to-r from-amber-600 via-orange-500 to-amber-700 bg-clip-text text-transparent dark:from-amber-200 dark:via-amber-400 dark:to-orange-400;
+  /* The second voice of a two-tone headline: same weight, quieter ink. */
+  .hero-accent {
+    @apply text-ink-500 dark:text-ink-300;
   }
 
   .btn-primary {
-    @apply focus-ring inline-flex items-center justify-center gap-2 rounded-full bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200;
+    @apply focus-ring inline-flex items-center justify-center gap-2 rounded-xl bg-ink-950 px-5 py-2.5 text-sm font-medium text-white transition-[background-color,transform] duration-200 ease-out hover:bg-ink-800 active:scale-[0.98] dark:bg-white dark:text-ink-950 dark:hover:bg-ink-200;
   }
 
   .btn-secondary {
-    @apply focus-ring inline-flex items-center justify-center gap-2 rounded-full border border-zinc-300 px-5 py-2.5 text-sm font-medium text-zinc-700 transition hover:border-zinc-400 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:bg-zinc-900;
+    @apply focus-ring inline-flex items-center justify-center gap-2 rounded-xl bg-ink-100 px-5 py-2.5 text-sm font-medium text-ink-950 transition-[background-color,transform] duration-200 ease-out hover:bg-ink-200 active:scale-[0.98] dark:bg-ink-850 dark:text-white dark:hover:bg-ink-800;
   }
 
   .icon-btn {
-    @apply focus-ring inline-flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100;
+    @apply focus-ring inline-flex h-9 w-9 items-center justify-center rounded-lg text-ink-500 transition hover:bg-ink-100 hover:text-ink-900 dark:text-ink-400 dark:hover:bg-ink-800 dark:hover:text-ink-100;
   }
 }
 
@@ -102,13 +101,6 @@
     text-wrap: balance;
   }
 
-  .bg-grid {
-    background-image:
-      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-    background-size: 48px 48px;
-    mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, black 40%, transparent 100%);
-  }
 }
 
 @keyframes shimmerText {
@@ -133,6 +125,402 @@
   }
 }
 
+/* ------------------------------------------------------------------------
+   Frozen chat bar (components/IceBar.jsx), after the idle prompt box on
+   Google AI Studio's start screen: frost closes in from the edges, the box
+   becomes a frozen lake, little winter scenes play on it.
+   ------------------------------------------------------------------------ */
+:root {
+  --ice-a: #c7def3;
+  --ice-b: #a9cae9;
+  --ice-c: #cfe3f6;
+  --ice-crack: rgb(255 255 255 / 0.95);
+  --ice-fern: rgb(255 255 255 / 0.9);
+  --ice-shadow: rgb(20 60 110 / 0.25);
+  --ice-trail: rgb(255 255 255 / 0.85);
+  --ice-string: rgb(30 60 100 / 0.55);
+  --ice-rim-glow: rgb(120 180 235 / 0.55);
+  --ice-rim-line: rgb(90 160 225 / 0.9);
+}
+.dark {
+  --ice-a: #24486a;
+  --ice-b: #173550;
+  --ice-c: #22506f;
+  --ice-crack: rgb(225 242 255 / 0.6);
+  --ice-fern: rgb(225 242 255 / 0.7);
+  --ice-shadow: rgb(0 10 25 / 0.4);
+  --ice-trail: rgb(235 246 255 / 0.4);
+  --ice-string: rgb(240 248 255 / 0.7);
+  --ice-rim-glow: rgb(235 248 255 / 0.7);
+  --ice-rim-line: rgb(244 251 255 / 0.85);
+}
+
+.ice {
+  position: absolute;
+  inset: -1px;
+  z-index: 10;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: box-shadow 1.2s ease;
+}
+.ice[data-frozen] {
+  box-shadow:
+    inset 0 0 0 1.5px rgb(175 222 255 / 0.85),
+    inset 0 0 18px rgb(170 215 255 / 0.35),
+    0 0 16px rgb(120 195 255 / 0.3);
+}
+
+.ice-sheet {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 round 28px);
+}
+.ice-stage {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.ice-stop-a { stop-color: var(--ice-a); }
+.ice-stop-b { stop-color: var(--ice-b); }
+.ice-stop-c { stop-color: var(--ice-c); }
+.ice-body { opacity: 0.9; }
+.ice-grain { opacity: 0.3; }
+.ice-crack {
+  fill: none;
+  stroke: var(--ice-crack);
+  stroke-width: 0.9;
+  stroke-linejoin: round;
+}
+.ice-fern {
+  fill: none;
+  stroke: var(--ice-fern);
+  stroke-width: 0.8;
+  stroke-linecap: round;
+}
+
+.ice-rim-glow {
+  fill: none;
+  stroke: var(--ice-rim-glow);
+  stroke-width: 9;
+  vector-effect: non-scaling-stroke;
+}
+.ice-rim-line {
+  fill: none;
+  stroke: var(--ice-rim-line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Freezing: the open water shrinks to nothing, slowly at the edges first,
+   then faster, as frost races to the middle. */
+.ice[data-phase='in'] .ice-hole-shape {
+  animation: iceClose 3.4s cubic-bezier(0.5, 0, 0.75, 0.55) both;
+}
+.ice[data-phase='in'] .ice-rim {
+  animation: iceRim 3.4s cubic-bezier(0.5, 0, 0.75, 0.55) both;
+}
+/* Melting: the water opens back up from the middle and the ice fades. */
+.ice[data-phase='out'] {
+  animation: iceMelt 0.65s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+.ice[data-phase='out'] .ice-hole-shape {
+  animation: iceOpen 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ice[data-phase='out'] .ice-rim {
+  opacity: 0;
+}
+
+.ice-scene {
+  animation: fadeIn 0.6s ease-out both;
+}
+.ice-shadow {
+  fill: var(--ice-shadow);
+}
+.ice-string {
+  fill: none;
+  stroke: var(--ice-string);
+  stroke-width: 0.7;
+}
+.ice-trail {
+  fill: none;
+  stroke: var(--ice-trail);
+  stroke-width: 0.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ice-hole {
+  filter: drop-shadow(0 0 3px #8fd8ff);
+}
+.ice-goal-flash {
+  fill: rgb(255 240 180 / 0.85);
+}
+.ice-flicker {
+  animation: iceFlicker 2.2s ease-in-out infinite;
+}
+
+.ice-shade {
+  fill: #0b1a33;
+  opacity: 0.16;
+}
+.ice-smoke {
+  fill: #e9eff6;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: iceSmoke 2.4s ease-out infinite;
+}
+
+/* Scarf tails stream out behind, arms swing while walking or skating. */
+.ice-scarf,
+.ice-arm,
+.ice-arm-back {
+  transform-box: fill-box;
+}
+.ice-scarf {
+  transform-origin: 100% 0;
+}
+.ice-arm,
+.ice-arm-back {
+  transform-origin: 50% 0;
+}
+.ice-moving .ice-scarf {
+  animation: iceScarf 0.32s ease-in-out infinite alternate;
+}
+.ice-moving .ice-arm {
+  animation: iceSwing 0.36s ease-in-out infinite alternate;
+}
+.ice-moving .ice-arm-back {
+  animation: iceSwing 0.36s ease-in-out infinite alternate-reverse;
+}
+.ice-skating.ice-moving .ice-arm,
+.ice-skating.ice-moving .ice-arm-back {
+  animation-duration: 0.75s;
+}
+.ice-kite-tail {
+  animation: iceTail 0.8s ease-in-out infinite alternate;
+  transform-box: fill-box;
+  transform-origin: 50% 0;
+}
+
+@keyframes iceSmoke {
+  0% { transform: translate(0, 0) scale(0.6); opacity: 0.7; }
+  100% { transform: translate(3px, -10px) scale(1.7); opacity: 0; }
+}
+@keyframes iceScarf {
+  0% { transform: rotate(-10deg); }
+  100% { transform: rotate(8deg); }
+}
+@keyframes iceSwing {
+  0% { transform: rotate(-20deg); }
+  100% { transform: rotate(20deg); }
+}
+@keyframes iceTail {
+  0% { transform: skewX(-8deg); }
+  100% { transform: skewX(8deg); }
+}
+
+/* Legs: a walk, or a slower skating stride. */
+.ice-leg-a,
+.ice-leg-b {
+  transform-box: fill-box;
+  transform-origin: 50% 0;
+}
+.ice-moving .ice-leg-a {
+  animation: iceStep 0.36s ease-in-out infinite alternate;
+}
+.ice-moving .ice-leg-b {
+  animation: iceStep 0.36s ease-in-out infinite alternate-reverse;
+}
+.ice-skating.ice-moving .ice-leg-a,
+.ice-skating.ice-moving .ice-leg-b {
+  animation-duration: 0.75s;
+}
+
+@keyframes iceClose {
+  0% { transform: scale(1); }
+  100% { transform: scale(0); }
+}
+@keyframes iceRim {
+  0% { transform: scale(1); opacity: 1; }
+  88% { opacity: 1; }
+  100% { transform: scale(0); opacity: 0; }
+}
+@keyframes iceOpen {
+  0% { transform: scale(0); }
+  100% { transform: scale(1.1); }
+}
+@keyframes iceMelt {
+  0% { opacity: 1; filter: blur(0); }
+  100% { opacity: 0; filter: blur(3px); }
+}
+@keyframes iceStep {
+  0% { transform: rotate(-24deg); }
+  100% { transform: rotate(24deg); }
+}
+@keyframes iceFlicker {
+  0%, 100% { opacity: 0.8; }
+  40% { opacity: 1; }
+  70% { opacity: 0.88; }
+}
+
+/* ------------------------------------------------------------------------
+   Landing explainers: pipeline diagram, shard ring, preview loop.
+   ------------------------------------------------------------------------ */
+:root {
+  --pipe-frame: #dde2e8;
+  --pipe-fill: #ffffff;
+  --pipe-title: #121317;
+  --pipe-sub: #737987;
+  --pipe-edge: #cdd4dc;
+  --ring-track: #dde2e8;
+  --ring-link: rgb(46 150 255 / 0.22);
+  --ring-shard: #121317;
+  --ring-shard-text: #ffffff;
+}
+.dark {
+  --pipe-frame: #2a2c31;
+  --pipe-fill: #18191d;
+  --pipe-title: #ffffff;
+  --pipe-sub: #959dab;
+  --pipe-edge: #3a3d44;
+  --ring-track: #2a2c31;
+  --ring-link: rgb(94 168 255 / 0.24);
+  --ring-shard: #ffffff;
+  --ring-shard-text: #121317;
+}
+
+.pipe-box-frame {
+  fill: var(--pipe-fill);
+  stroke: var(--pipe-frame);
+  stroke-width: 1.2;
+  transition: stroke 0.5s ease, fill 0.5s ease, filter 0.5s ease;
+}
+.pipe-box[data-lit] .pipe-box-frame {
+  stroke: #2e96ff;
+  filter: drop-shadow(0 6px 18px rgb(46 150 255 / 0.28));
+}
+.pipe-box[data-done] .pipe-box-frame {
+  stroke: rgb(46 150 255 / 0.4);
+}
+.pipe-title {
+  font-size: 15px;
+  font-weight: 500;
+  fill: var(--pipe-title);
+}
+.pipe-sub {
+  font-size: 12px;
+  fill: var(--pipe-sub);
+}
+.pipe-edge {
+  fill: none;
+  stroke: var(--pipe-edge);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 6;
+  transition: stroke 0.4s ease;
+}
+.pipe-edge[data-on] {
+  stroke: #2e96ff;
+  animation: edgeFlow 0.8s linear infinite;
+}
+.pipe-packet {
+  fill: #2e96ff;
+  filter: drop-shadow(0 0 6px rgb(46 150 255 / 0.9));
+}
+.pipe-bar {
+  fill: rgb(46 150 255 / 0.35);
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  transition: fill 0.4s ease;
+}
+.pipe-box[data-lit] .pipe-bar {
+  fill: #2e96ff;
+  animation: barPulse 0.9s ease-in-out infinite alternate;
+}
+.pipe-cite {
+  fill: rgb(46 150 255 / 0.16);
+}
+.pipe-cite-text {
+  font-size: 11px;
+  font-family: 'Google Sans Code', ui-monospace, monospace;
+  fill: #2e96ff;
+}
+.pipe-cites > g {
+  opacity: 0;
+  transform-box: fill-box;
+  transition: opacity 0.35s ease-out;
+}
+.pipe-cites[data-on] > g {
+  opacity: 1;
+}
+
+.hashring-track {
+  fill: none;
+  stroke: var(--ring-track);
+  stroke-width: 1.5;
+}
+.hashring-link {
+  stroke: var(--ring-link);
+  stroke-width: 1;
+  transition: opacity 0.5s ease, stroke 0.5s ease;
+}
+.hashring-link[data-down] {
+  opacity: 0.12;
+  stroke-dasharray: 3 4;
+}
+.hashring-passage {
+  fill: #2e96ff;
+  stroke: var(--pipe-fill);
+  stroke-width: 2;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: fill 0.4s ease, transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.hashring-passage[data-lost] {
+  fill: #ef4444;
+  transform: scale(0.75);
+}
+.hashring-shard-dot {
+  fill: var(--ring-shard);
+  transition: fill 0.4s ease, opacity 0.4s ease;
+}
+.hashring-shard-label {
+  font-size: 13px;
+  font-weight: 500;
+  fill: var(--ring-shard-text);
+}
+.hashring-shard[data-down] .hashring-shard-dot {
+  fill: #ef4444;
+  opacity: 0.85;
+}
+.hashring-shard[data-down] .hashring-shard-label {
+  fill: #ffffff;
+}
+
+.preview-shard {
+  animation: shardPing 0.9s ease-in-out infinite alternate;
+}
+
+.step-progress {
+  animation: stepProgress linear both;
+}
+
+@keyframes edgeFlow {
+  to { stroke-dashoffset: -20; }
+}
+@keyframes barPulse {
+  0% { transform: scaleY(0.45); }
+  100% { transform: scaleY(1); }
+}
+@keyframes shardPing {
+  0% { opacity: 0.55; }
+  100% { opacity: 1; }
+}
+@keyframes stepProgress {
+  0% { transform: scaleX(0); }
+  100% { transform: scaleX(1); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -142,4 +530,9 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+@keyframes fadeIn {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
 }

@@ -11,7 +11,7 @@ function Sidebar({ open, onClose, navigate, onNewChat, onSelectChat, chat, backe
     <>
       {/* Mobile backdrop */}
       <div
-        className={`fixed inset-0 z-30 bg-zinc-950/50 backdrop-blur-sm transition-opacity md:hidden ${
+        className={`fixed inset-0 z-30 bg-ink-950/50 backdrop-blur-sm transition-opacity md:hidden ${
           open ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
         onClick={onClose}
@@ -31,7 +31,7 @@ function Sidebar({ open, onClose, navigate, onNewChat, onSelectChat, chat, backe
         {...(open ? {} : { inert: '' })}
       >
         <div
-          className={`flex h-full w-72 flex-col border-r border-zinc-200 bg-zinc-50 transition-opacity duration-300 dark:border-zinc-800/80 dark:bg-zinc-900/95 md:bg-zinc-50/80 md:dark:bg-zinc-900/40 ${
+          className={`flex h-full w-72 flex-col border-r border-ink-200 bg-ink-50 transition-opacity duration-300 dark:border-ink-800/80 dark:bg-ink-900/95 md:bg-ink-50/80 md:dark:bg-ink-900/40 ${
             open ? 'opacity-100' : 'md:opacity-0'
           }`}
         >
@@ -49,7 +49,7 @@ function Sidebar({ open, onClose, navigate, onNewChat, onSelectChat, chat, backe
           <button
             type="button"
             onClick={onNewChat}
-            className="focus-ring flex w-full items-center gap-2.5 rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm font-medium text-zinc-800 shadow-sm transition hover:border-zinc-300 dark:border-zinc-700/80 dark:bg-zinc-800/60 dark:text-zinc-100 dark:hover:bg-zinc-800"
+            className="focus-ring flex w-full items-center gap-2.5 rounded-xl border border-ink-200 bg-white px-3 py-2.5 text-sm font-medium text-ink-800 shadow-sm transition hover:border-ink-300 dark:border-ink-700/80 dark:bg-ink-800/60 dark:text-ink-100 dark:hover:bg-ink-800"
           >
             <NewChatIcon className="h-4 w-4" />
             New chat
@@ -68,12 +68,12 @@ function Sidebar({ open, onClose, navigate, onNewChat, onSelectChat, chat, backe
           />
         </nav>
 
-        <div className="border-t border-zinc-200 p-3 dark:border-zinc-800/80">
+        <div className="border-t border-ink-200 p-3 dark:border-ink-800/80">
           <div className="flex items-center justify-between gap-2">
             <StatusPill status={backendStatus} />
             <DocsMenu />
           </div>
-          <p className="mt-3 px-1 text-[11px] leading-relaxed text-zinc-400 dark:text-zinc-500">
+          <p className="mt-3 px-1 text-[11px] leading-relaxed text-ink-400 dark:text-ink-400">
             Victorian Criminal Charge Book corpus. Research assistance only, not legal advice.
           </p>
         </div>
@@ -108,7 +108,7 @@ function ChatPage({ navigate, theme, onToggleTheme, backendStatus, chat }) {
   const title = chat.activeChat?.title || 'New chat';
 
   return (
-    <div className="flex h-[100dvh] overflow-hidden bg-white dark:bg-zinc-950">
+    <div className="flex h-[100dvh] overflow-hidden bg-white dark:bg-ink-950">
       <Sidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -120,7 +120,7 @@ function ChatPage({ navigate, theme, onToggleTheme, backendStatus, chat }) {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-zinc-200/70 px-3 dark:border-zinc-800/60 sm:px-4">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-ink-200/70 px-3 dark:border-ink-800/60 sm:px-4">
           <div className="flex min-w-0 items-center gap-1">
             {/* Fades and collapses in step with the sidebar instead of popping in. */}
             <span
@@ -140,7 +140,7 @@ function ChatPage({ navigate, theme, onToggleTheme, backendStatus, chat }) {
                 <PanelLeftIcon className="hidden h-[18px] w-[18px] md:block" />
               </button>
             </span>
-            <span className="min-w-0 truncate px-2 text-sm font-medium text-zinc-700 dark:text-zinc-300" title={title}>
+            <span className="min-w-0 truncate px-2 text-sm font-medium text-ink-700 dark:text-ink-300" title={title}>
               {title}
             </span>
           </div>
@@ -154,7 +154,7 @@ function ChatPage({ navigate, theme, onToggleTheme, backendStatus, chat }) {
             {chat.activeChat && (
               <button
                 type="button"
-                className={`icon-btn ${chat.activeChat.pinned ? 'text-amber-600 dark:text-amber-400' : ''}`}
+                className={`icon-btn ${chat.activeChat.pinned ? 'text-azure-600 dark:text-azure-300' : ''}`}
                 onClick={() => chat.togglePin(chat.activeChat.id)}
                 aria-pressed={chat.activeChat.pinned}
                 aria-label={chat.activeChat.pinned ? 'Unpin chat' : 'Pin chat'}

@@ -6,9 +6,39 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      // Cool greys and one clear blue, after Google AI Studio's palette
+      // (#121317 ground, #18191d cards, #b2bbc5 muted text, #2e96ff accent).
+      colors: {
+        ink: {
+          50: '#f6f8fa',
+          100: '#eceff3',
+          200: '#dde2e8',
+          300: '#b2bbc5',
+          400: '#959dab',
+          500: '#737987',
+          600: '#565b66',
+          700: '#3a3d44',
+          800: '#2a2c31',
+          850: '#1e1f23',
+          900: '#18191d',
+          950: '#121317',
+        },
+        azure: {
+          50: '#eef6ff',
+          100: '#d9ebff',
+          200: '#b5d7ff',
+          300: '#8ab8ff',
+          400: '#5ea8ff',
+          500: '#2e96ff',
+          600: '#1a7ae6',
+          700: '#145fc0',
+          800: '#164e98',
+          900: '#173f75',
+        },
+      },
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
-        mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+        sans: ['"Google Sans Flex"', 'system-ui', 'sans-serif'],
+        mono: ['"Google Sans Code"', 'ui-monospace', 'monospace'],
       },
       animation: {
         'fade-in': 'fadeIn 0.4s ease-out both',

@@ -26,7 +26,7 @@ function MetaChips({ message }) {
       {chips.map((c) => (
         <span
           key={c}
-          className="rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-500 dark:bg-zinc-800/80 dark:text-zinc-400"
+          className="rounded-md bg-ink-100 px-1.5 py-0.5 font-mono text-[10.5px] text-ink-500 dark:bg-ink-800/80 dark:text-ink-400"
         >
           {c}
         </span>
@@ -38,35 +38,35 @@ function MetaChips({ message }) {
 function Sources({ citations, expanded, setExpanded }) {
   const allOpen = expanded === 'all';
   return (
-    <div className="mt-4 overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800">
-      <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+    <div className="mt-4 overflow-hidden rounded-2xl border border-ink-200 dark:border-ink-800">
+      <div className="flex items-center justify-between gap-3 border-b border-ink-200 bg-ink-50 px-4 py-2.5 dark:border-ink-800 dark:bg-ink-900/60">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
           Sources ({citations.length})
         </span>
         <button
           type="button"
           onClick={() => setExpanded(allOpen ? null : 'all')}
-          className="focus-ring rounded text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
+          className="focus-ring rounded text-xs font-medium text-ink-600 hover:text-ink-900 dark:text-ink-400 dark:hover:text-white"
         >
           {allOpen ? 'Collapse sources' : 'Expand all sources'}
         </button>
       </div>
-      <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+      <ul className="divide-y divide-ink-200 dark:divide-ink-800">
         {citations.map((citation, idx) => {
           const open = allOpen || expanded === idx;
           return (
             <li key={citation.source_id || idx} className="px-4 py-3">
               <div className="flex items-start gap-3">
-                <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-amber-500 font-mono text-[11px] font-semibold text-zinc-950">
+                <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-azure-500 font-mono text-[11px] font-semibold text-ink-950">
                   {citation.index}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-3">
-                    <span className="truncate text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                    <span className="truncate text-sm font-medium text-ink-800 dark:text-ink-200">
                       {citationTitle(citation)}
                     </span>
                     {citation.score ? (
-                      <span className="shrink-0 font-mono text-[11px] text-zinc-400" title="Similarity score">
+                      <span className="shrink-0 font-mono text-[11px] text-ink-400" title="Similarity score">
                         {(citation.score * 100).toFixed(1)}%
                       </span>
                     ) : null}
@@ -75,14 +75,14 @@ function Sources({ citations, expanded, setExpanded }) {
                     <button
                       type="button"
                       onClick={() => setExpanded(idx)}
-                      className="focus-ring mt-1 inline-flex items-center gap-1 rounded text-xs text-amber-700 hover:underline dark:text-amber-400"
+                      className="focus-ring mt-1 inline-flex items-center gap-1 rounded text-xs text-azure-700 hover:underline dark:text-azure-300"
                     >
                       Show excerpt
                       <ChevronDownIcon className="h-3 w-3" />
                     </button>
                   )}
                   {citation.text && open && (
-                    <div className="scrollbar-thin mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-zinc-50 p-3 text-[13px] leading-relaxed text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
+                    <div className="scrollbar-thin mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-ink-50 p-3 text-[13px] leading-relaxed text-ink-600 dark:bg-ink-900 dark:text-ink-300">
                       {citation.text}
                     </div>
                   )}
@@ -99,7 +99,7 @@ function Sources({ citations, expanded, setExpanded }) {
 // Soft caret at the end of text that is still arriving.
 const StreamingCaret = (
   <span
-    className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.2em] rounded-full bg-amber-500 animate-pulse"
+    className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.2em] rounded-full bg-azure-500 animate-pulse"
     aria-hidden="true"
     data-testid="streaming-caret"
   />
@@ -132,13 +132,13 @@ function GeneralAnswerNotice() {
   return (
     <div
       role="note"
-      className="mt-4 flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/5 px-3.5 py-3 text-sm leading-6 text-sky-900 dark:border-sky-400/25 dark:bg-sky-400/5 dark:text-sky-200"
+      className="mt-4 flex items-start gap-2.5 rounded-xl border border-violet-500/30 bg-violet-500/5 px-3.5 py-3 text-sm leading-6 text-violet-900 dark:border-violet-400/25 dark:bg-violet-400/5 dark:text-violet-200"
       data-testid="general-answer-notice"
     >
-      <InfoIcon className="mt-1 h-4 w-4 shrink-0 text-sky-500 dark:text-sky-400" />
+      <InfoIcon className="mt-1 h-4 w-4 shrink-0 text-violet-500 dark:text-violet-400" />
       <div>
         <p className="font-semibold">Outside the Charge Book</p>
-        <p className="text-sky-800/90 dark:text-sky-200/80">
+        <p className="text-violet-800/90 dark:text-violet-200/80">
           No passage of the Victorian Criminal Charge Book answers this question, so this is a general answer from
           the language model. It has no citations and may be inaccurate: check it against an authoritative source.
         </p>
@@ -181,7 +181,7 @@ function AssistantMessage({ message }) {
 
   return (
     <div className="group flex gap-3 animate-fade-in" data-testid="assistant-message" aria-busy={!settled}>
-      <LogoMark className="mt-0.5 h-7 w-7 rounded-lg" />
+      <LogoMark className="mt-0.5 h-7 w-7 text-ink-950 dark:text-white" />
       <div className="min-w-0 flex-1">
         {message.partial && (
           <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
@@ -189,7 +189,7 @@ function AssistantMessage({ message }) {
             Some search shards were unavailable, so relevant passages may be missing from this answer.
           </div>
         )}
-        <div className="break-words text-[0.95rem] leading-7 text-zinc-800 dark:text-zinc-200">
+        <div className="break-words text-[0.95rem] leading-7 text-ink-800 dark:text-ink-200">
           <RichText text={shown} citations={citations} onCite={openCitation} tail={settled ? null : StreamingCaret} />
         </div>
 
@@ -200,7 +200,7 @@ function AssistantMessage({ message }) {
           <div className="animate-fade-in">
             {message.standaloneQuestion && (
               <p
-                className="mt-3 flex items-start gap-1.5 text-xs text-zinc-400 dark:text-zinc-500"
+                className="mt-3 flex items-start gap-1.5 text-xs text-ink-400 dark:text-ink-400"
                 data-testid="standalone-question"
               >
                 <SearchIcon className="mt-px h-3.5 w-3.5 shrink-0" />
@@ -289,7 +289,7 @@ function MessageBubble({ message, onRetry, retryDisabled = false }) {
   if (message.role === 'user') {
     return (
       <div className="group flex flex-col items-end animate-fade-in-up">
-        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl rounded-br-lg bg-zinc-100 px-4 py-2.5 text-[0.95rem] leading-relaxed text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100">
+        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl rounded-br-lg bg-ink-100 px-4 py-2.5 text-[0.95rem] leading-relaxed text-ink-900 dark:bg-ink-800 dark:text-ink-100">
           {message.content}
         </div>
         {/* Appears on hover or keyboard focus; always shown on touch screens. */}

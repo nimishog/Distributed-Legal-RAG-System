@@ -55,7 +55,7 @@ function CopyButton({ text, label = 'Copy', showLabel = false, className = '' })
       onClick={copy}
       aria-label={status}
       title={status}
-      className={`focus-ring inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 ${className}`}
+      className={`focus-ring inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-ink-500 transition hover:bg-ink-100 hover:text-ink-900 dark:text-ink-400 dark:hover:bg-ink-800 dark:hover:text-ink-100 ${className}`}
     >
       {state === 'copied' ? (
         <CheckIcon className="h-3.5 w-3.5 text-emerald-500" />

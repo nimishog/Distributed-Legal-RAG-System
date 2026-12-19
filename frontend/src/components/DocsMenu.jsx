@@ -22,7 +22,7 @@ function DocsMenu() {
         aria-haspopup="menu"
         aria-expanded={open}
         title="Documentation and resources"
-        className={`icon-btn ${open ? 'bg-zinc-200/80 text-zinc-900 dark:bg-zinc-800 dark:text-white' : ''}`}
+        className={`icon-btn ${open ? 'bg-ink-200/80 text-ink-900 dark:bg-ink-800 dark:text-white' : ''}`}
       >
         <BookIcon className="h-[18px] w-[18px]" />
       </button>
@@ -31,11 +31,11 @@ function DocsMenu() {
         <div
           role="menu"
           aria-label="Documentation and resources"
-          className="absolute bottom-full right-0 z-30 mb-2 w-64 origin-bottom-right rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl shadow-zinc-900/10 animate-pop-in dark:border-zinc-700 dark:bg-zinc-900 dark:shadow-black/50"
+          className="absolute bottom-full right-0 z-30 mb-2 w-64 origin-bottom-right rounded-xl border border-ink-200 bg-white p-1.5 shadow-xl shadow-ink-900/10 animate-pop-in dark:border-ink-700 dark:bg-ink-900 dark:shadow-black/50"
         >
           {DOC_SECTIONS.map((section) => (
             <div key={section.title} className="py-1">
-              <p className="px-2.5 pb-1 pt-1 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+              <p className="px-2.5 pb-1 pt-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-400 dark:text-ink-400">
                 {section.title}
               </p>
               {section.items.map((item) => {
@@ -48,7 +48,7 @@ function DocsMenu() {
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={close}
-                    className="focus-ring group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
+                    className="focus-ring group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-ink-600 transition hover:bg-ink-100 hover:text-ink-900 dark:text-ink-300 dark:hover:bg-ink-800 dark:hover:text-white"
                   >
                     {Icon && <Icon className="h-4 w-4 shrink-0" />}
                     <span className="flex-1 truncate">{item.label}</span>

@@ -69,7 +69,7 @@ function Elapsed({ since }) {
   }, []);
   const seconds = Math.max(0, (now - since) / 1000);
   return (
-    <span className="font-mono text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500" aria-hidden="true">
+    <span className="font-mono text-[11px] tabular-nums text-ink-400 dark:text-ink-400" aria-hidden="true">
       {seconds.toFixed(1)}s
     </span>
   );
@@ -98,8 +98,8 @@ function StatusIndicator({ stage: realStage = 'understanding', passages, started
   return (
     <div className="flex gap-3 animate-fade-in" role="status" aria-live="polite" aria-label={label}>
       <span className="relative mt-0.5 h-7 w-7 shrink-0">
-        <span className="absolute inset-0 rounded-lg bg-amber-500/40 animate-soft-ping" aria-hidden="true" />
-        <LogoMark className="relative h-7 w-7 rounded-lg" />
+        <span className="absolute inset-0 rounded-full bg-azure-500/30 animate-soft-ping" aria-hidden="true" />
+        <LogoMark className="relative h-7 w-7 text-ink-950 dark:text-white" />
       </span>
 
       <div className="min-w-0 flex-1 pt-0.5">
@@ -107,7 +107,7 @@ function StatusIndicator({ stage: realStage = 'understanding', passages, started
           {/* Fixed height: the outgoing and incoming labels overlap while they crossfade. */}
           <span className="relative block h-6 min-w-0 flex-1 overflow-hidden">
             {previous && (
-              <span key={`out-${n}`} className="absolute inset-0 truncate text-sm font-medium leading-6 text-zinc-500 animate-status-out">
+              <span key={`out-${n}`} className="absolute inset-0 truncate text-sm font-medium leading-6 text-ink-500 animate-status-out">
                 {previous}
               </span>
             )}
@@ -124,20 +124,20 @@ function StatusIndicator({ stage: realStage = 'understanding', passages, started
         {/* One segment per stage: done = filled, current = sweeping, upcoming = empty. */}
         <div className="mt-2 flex max-w-xs gap-1.5" aria-hidden="true" data-testid="status-steps">
           {STAGES.map((s, i) => (
-            <span key={s} className="relative h-1 flex-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+            <span key={s} className="relative h-1 flex-1 overflow-hidden rounded-full bg-ink-200 dark:bg-ink-800">
               <span
-                className="absolute inset-y-0 left-0 rounded-full bg-amber-500 transition-[width] duration-500 ease-out"
+                className="absolute inset-y-0 left-0 rounded-full bg-azure-500 transition-[width] duration-500 ease-out"
                 style={{ width: i < stageIndex ? '100%' : '0%' }}
               />
               {i === stageIndex && (
-                <span className="absolute inset-y-0 left-0 w-2/5 rounded-full bg-gradient-to-r from-transparent via-amber-500 to-transparent animate-sweep" />
+                <span className="absolute inset-y-0 left-0 w-2/5 rounded-full bg-gradient-to-r from-transparent via-azure-500 to-transparent animate-sweep" />
               )}
             </span>
           ))}
         </div>
 
         <p
-          className={`mt-2 text-xs text-zinc-400 transition-opacity duration-500 dark:text-zinc-500 ${slow ? 'opacity-100' : 'opacity-0'}`}
+          className={`mt-2 text-xs text-ink-400 transition-opacity duration-500 dark:text-ink-400 ${slow ? 'opacity-100' : 'opacity-0'}`}
           aria-hidden={!slow}
         >
           The model is busy right now; still working on it…

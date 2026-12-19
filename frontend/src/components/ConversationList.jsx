@@ -23,7 +23,7 @@ function RenameField({ chat, onSave, onCancel }) {
       }}
       onBlur={save}
       aria-label="Chat name"
-      className="w-full rounded-lg border border-amber-500/60 bg-white px-2.5 py-[7px] text-sm text-zinc-900 outline-none ring-2 ring-amber-500/20 dark:bg-zinc-900 dark:text-zinc-100"
+      className="w-full rounded-lg border border-azure-500/60 bg-white px-2.5 py-[7px] text-sm text-ink-900 outline-none ring-2 ring-azure-500/20 dark:bg-ink-900 dark:text-ink-100"
     />
   );
 }
@@ -55,7 +55,7 @@ function ConfirmDelete({ chat, onConfirm, onCancel }) {
         <button
           type="button"
           onClick={onCancel}
-          className="focus-ring rounded-md px-2.5 py-1 text-xs font-medium text-zinc-600 transition hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          className="focus-ring rounded-md px-2.5 py-1 text-xs font-medium text-ink-600 transition hover:bg-ink-200/70 dark:text-ink-300 dark:hover:bg-ink-800"
         >
           Cancel
         </button>
@@ -69,18 +69,18 @@ function ChatMenu({ chat, onPin, onRename, onDelete, onClose }) {
   useDismiss(menu, true, onClose);
   useEffect(() => menu.current?.querySelector('button')?.focus(), []);
   const item =
-    'focus-ring flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm transition hover:bg-zinc-100 dark:hover:bg-zinc-800';
+    'focus-ring flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm transition hover:bg-ink-100 dark:hover:bg-ink-800';
   return (
     <div
       ref={menu}
       role="menu"
       aria-label={`Options for ${chat.title}`}
-      className="absolute right-1 top-full z-20 mt-1 w-36 origin-top-right rounded-lg border border-zinc-200 bg-white p-1 shadow-lg shadow-zinc-900/10 animate-pop-in dark:border-zinc-700 dark:bg-zinc-900 dark:shadow-black/40"
+      className="absolute right-1 top-full z-20 mt-1 w-36 origin-top-right rounded-lg border border-ink-200 bg-white p-1 shadow-lg shadow-ink-900/10 animate-pop-in dark:border-ink-700 dark:bg-ink-900 dark:shadow-black/40"
     >
-      <button type="button" role="menuitem" onClick={onPin} className={`${item} text-zinc-700 dark:text-zinc-200`}>
+      <button type="button" role="menuitem" onClick={onPin} className={`${item} text-ink-700 dark:text-ink-200`}>
         <PinIcon className="h-3.5 w-3.5" /> {chat.pinned ? 'Unpin' : 'Pin'}
       </button>
-      <button type="button" role="menuitem" onClick={onRename} className={`${item} text-zinc-700 dark:text-zinc-200`}>
+      <button type="button" role="menuitem" onClick={onRename} className={`${item} text-ink-700 dark:text-ink-200`}>
         <PencilIcon className="h-3.5 w-3.5" /> Rename
       </button>
       <button type="button" role="menuitem" onClick={onDelete} className={`${item} text-red-600 dark:text-red-400`}>
@@ -126,16 +126,16 @@ function ConversationItem({ chat, active, busy, onSelect, onPin, onRename, onDel
         title={chat.title}
         className={`focus-ring flex w-full items-center gap-2 rounded-lg py-2 pl-3 pr-9 text-left text-sm transition ${
           active
-            ? 'bg-zinc-200/80 font-medium text-zinc-900 dark:bg-zinc-800 dark:text-white'
-            : 'text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100'
+            ? 'bg-ink-200/80 font-medium text-ink-900 dark:bg-ink-800 dark:text-white'
+            : 'text-ink-600 hover:bg-ink-200/50 hover:text-ink-900 dark:text-ink-400 dark:hover:bg-ink-800/60 dark:hover:text-ink-100'
         }`}
       >
         <span className="min-w-0 flex-1 truncate">{chat.title}</span>
         {chat.pinned && !busy && (
-          <PinIcon className="h-3 w-3 shrink-0 text-zinc-400 transition-opacity group-hover:opacity-0 dark:text-zinc-500" aria-label="Pinned" role="img" />
+          <PinIcon className="h-3 w-3 shrink-0 text-ink-400 transition-opacity group-hover:opacity-0 dark:text-ink-400" aria-label="Pinned" role="img" />
         )}
         {busy && (
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse" aria-label="Answering" role="img" />
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-azure-500 animate-pulse" aria-label="Answering" role="img" />
         )}
       </button>
       <button
@@ -144,7 +144,7 @@ function ConversationItem({ chat, active, busy, onSelect, onPin, onRename, onDel
         aria-label={`Options for ${chat.title}`}
         aria-haspopup="menu"
         aria-expanded={mode === 'menu'}
-        className={`focus-ring absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-300/60 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-white ${
+        className={`focus-ring absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-ink-500 transition hover:bg-ink-300/60 hover:text-ink-900 dark:text-ink-400 dark:hover:bg-ink-700 dark:hover:text-white ${
           // Shown on hover or focus; always shown on touch screens, which have no hover.
           mode === 'menu' || active
             ? 'opacity-100'
@@ -173,7 +173,7 @@ function ConversationItem({ chat, active, busy, onSelect, onPin, onRename, onDel
 function ConversationList({ chats, activeId, busyId, onSelect, onPin, onRename, onDelete }) {
   if (!chats.length) {
     return (
-      <p className="px-3 py-6 text-center text-xs leading-relaxed text-zinc-400 dark:text-zinc-500">
+      <p className="px-3 py-6 text-center text-xs leading-relaxed text-ink-400 dark:text-ink-400">
         Your conversations will appear here. They are saved in this browser only.
       </p>
     );
@@ -185,7 +185,7 @@ function ConversationList({ chats, activeId, busyId, onSelect, onPin, onRename, 
   ];
   return groups.map((group) => (
     <section key={group.label} className="mb-4" aria-label={group.label}>
-      <h2 className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+      <h2 className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-400 dark:text-ink-400">
         {group.label}
       </h2>
       <ul className="space-y-0.5">
