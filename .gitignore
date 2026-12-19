@@ -22,6 +22,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
+.venv-*/
 venv/
 env/
 .env
@@ -75,3 +76,7 @@ bench-results/**/k6-*-times.txt
 
 # Offline retrieval experiments: downloaded corpus, cached embeddings
 eval/.cache/
+
+# Locally trained embedding models: fetched from S3 at build time
+local-models/*
+!local-models/README.md

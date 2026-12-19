@@ -67,6 +67,14 @@ Parameters:
       leave the account's minimum unreserved concurrency (100 on a standard
       account) for the router and shards, so it only works once the quota is
       raised -- e.g. 500 needs a quota of at least 600 (`make aws-quota`).
+  EmbeddingModel:
+    Type: String
+    Default: snowflake/snowflake-arctic-embed-s
+    Description: >
+      Query embedding model; must match the model the published corpus was
+      embedded with, so the ingest workflow sets it together with
+      CorpusVersion. local:<name> = a model baked into the gateway image
+      from s3://<corpus bucket>/models/<name>/ (e.g. local:arctic-s-ft-v1).
   SearchTopology:
     Type: String
     AllowedValues: [fanout, merged]
@@ -258,6 +266,7 @@ Resources:
       Environment:
         Variables:
           SEARCH_BACKEND: lambda
+          EMBEDDING_MODEL: !Ref EmbeddingModel
           ROUTER_FUNCTION_NAME: !Ref RouterFunction
           ROUTER_INVOKE_TIMEOUT: "5"
           ANSWER_CACHE: !Ref AnswerCache

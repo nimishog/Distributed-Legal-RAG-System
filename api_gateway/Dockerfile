@@ -24,6 +24,9 @@ COPY rag_common/ ./rag_common/
 # Bake the ONNX embedding model into the image: no download at cold start.
 # (HF_HUB_OFFLINE is lifted for this one step only.)
 RUN HF_HUB_OFFLINE=0 python3 -m rag_common.download_model
+# Locally trained models (EMBEDDING_MODEL=local:<name>), fetched from S3 by
+# the deploy workflow into local-models/ (only a README when building locally).
+COPY local-models/ /opt/local-models/
 
 COPY api_gateway/src/ ./src/
 

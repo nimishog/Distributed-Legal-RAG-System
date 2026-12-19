@@ -90,6 +90,18 @@ jobs:
           echo "gateway=$(out GatewayRepositoryUri)" >> "$GITHUB_OUTPUT"
           echo "cpp=$(out CppRepositoryUri)" >> "$GITHUB_OUTPUT"
 
+      # Locally trained embedding models (EMBEDDING_MODEL=local:<name>) live
+      # in the stack's corpus bucket; bake them into the gateway image. A new
+      # stack has no bucket yet, so this is skipped.
+      - name: Fetch local embedding models
+        run: |
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "legal-rag-${STAGE}" \
+              --query "Stacks[0].Outputs[?OutputKey=='CorpusBucketName'].OutputValue" --output text 2>/dev/null || true)
+          if [ -n "$BUCKET" ] && [ "$BUCKET" != "None" ]; then
+            aws s3 sync --only-show-errors "s3://${BUCKET}/models/" local-models/
+          fi
+          ls -R local-models | head -20
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -136,6 +148,13 @@ jobs:
               --query "Stacks[0].Parameters[?ParameterKey=='CorpusVersion'].ParameterValue" \
               --output text 2>/dev/null || true)
           if [ -z "$CORPUS_VERSION" ] || [ "$CORPUS_VERSION" = "None" ]; then CORPUS_VERSION=none; fi
+          # ...and the embedding model it was built with (also set by ingest.yml).
+          EMBEDDING_MODEL=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+              --query "Stacks[0].Parameters[?ParameterKey=='EmbeddingModel'].ParameterValue" \
+              --output text 2>/dev/null || true)
+          if [ -z "$EMBEDDING_MODEL" ] || [ "$EMBEDDING_MODEL" = "None" ]; then
+            EMBEDDING_MODEL=snowflake/snowflake-arctic-embed-s
+          fi
 
           # Optional parameters are passed only when set (the template
           # defaults them to ""); an empty override is rejected by some CLIs.
@@ -165,6 +184,7 @@ jobs:
               CorsOrigin="$CORS_ORIGIN" \
               GatewayReservedConcurrency="$GATEWAY_CONCURRENCY" \
               SearchTopology="$SEARCH_TOPOLOGY" \
+              EmbeddingModel="$EMBEDDING_MODEL" \
               "${OPTIONAL[@]}"
 
       - name: Smoke test

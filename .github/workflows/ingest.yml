@@ -15,6 +15,9 @@ on:
       max_chunks:
         description: Maximum chunks to ingest (0 = full corpus)
         default: "0"
+      embedding_model:
+        description: "Embedding model for the corpus and, with it, the queries. Empty = repository variable EMBEDDING_MODEL, else snowflake/snowflake-arctic-embed-s. local:<name> = s3://<corpus bucket>/models/<name>/ (deploy first, so the gateway image contains it)"
+        default: ""
 
 permissions:
   id-token: write
@@ -31,6 +34,8 @@ jobs:
       STAGE: ${{ github.event.inputs.stage }}
       MAX_INGESTION_CHUNKS: ${{ github.event.inputs.max_chunks }}
       DATA_DIR: ${{ github.workspace }}/ingest-data
+      EMBEDDING_MODEL: ${{ github.event.inputs.embedding_model || vars.EMBEDDING_MODEL || 'snowflake/snowflake-arctic-embed-s' }}
+      LOCAL_MODELS_DIR: ${{ github.workspace }}/ingest-data/local-models
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,6 +49,23 @@ jobs:
 
       - name: Install ingestion dependencies
         run: pip install -r data_ingestion/requirements.txt
+
+      # Credentials first: a local:<name> model is downloaded from the bucket.
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Fetch the embedding model (local:<name> only)
+        if: startsWith(env.EMBEDDING_MODEL, 'local:')
+        run: |
+          NAME="${EMBEDDING_MODEL#local:}"
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "legal-rag-${STAGE}" \
+              --query "Stacks[0].Outputs[?OutputKey=='CorpusBucketName'].OutputValue" --output text)
+          aws s3 sync --only-show-errors "s3://${BUCKET}/models/${NAME}/" "$LOCAL_MODELS_DIR/${NAME}/"
+          test -f "$LOCAL_MODELS_DIR/${NAME}/model.onnx"
+          echo "Embedding model: $EMBEDDING_MODEL" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fetch, chunk and embed
         working-directory: data_ingestion
@@ -69,12 +91,6 @@ jobs:
             --shards 3 --replication 2 --version "$VERSION"
           cat "$DATA_DIR/shards/manifest.json" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-
       - name: Upload snapshots
         run: |
           BUCKET=$(aws cloudformation describe-stacks --stack-name "legal-rag-${STAGE}" \
@@ -84,14 +100,17 @@ jobs:
       - name: Point the stack at the new corpus version
         run: |
           STACK="legal-rag-${STAGE}"
-          # Re-use every other parameter; only CorpusVersion changes. Lambda
-          # instances started after the update load the new snapshots.
+          # Re-use every other parameter; CorpusVersion and EmbeddingModel
+          # change together, so queries are always embedded by the model that
+          # embedded the corpus. Lambda instances started after the update
+          # load the new snapshots and model.
           PARAMS=$(aws cloudformation describe-stacks --stack-name "$STACK" \
-              --query "Stacks[0].Parameters[?ParameterKey!='CorpusVersion'].ParameterKey" --output text \
+              --query "Stacks[0].Parameters[?ParameterKey!='CorpusVersion' && ParameterKey!='EmbeddingModel'].ParameterKey" --output text \
               | tr '\t' '\n' | sed 's/.*/ParameterKey=&,UsePreviousValue=true/' | tr '\n' ' ')
           aws cloudformation update-stack --stack-name "$STACK" --use-previous-template \
               --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
-              --parameters ParameterKey=CorpusVersion,ParameterValue=${{ steps.shards.outputs.version }} $PARAMS
+              --parameters ParameterKey=CorpusVersion,ParameterValue=${{ steps.shards.outputs.version }} \
+                           "ParameterKey=EmbeddingModel,ParameterValue=${EMBEDDING_MODEL}" $PARAMS
           aws cloudformation wait stack-update-complete --stack-name "$STACK"
 
       - name: Verify

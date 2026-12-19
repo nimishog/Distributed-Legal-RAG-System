@@ -1,11 +1,14 @@
 # Applies to builds whose context is the repository root
-# (cpp_serverless/Dockerfile). Service images use their own directories.
+# (cpp_serverless/Dockerfile, api_gateway/Dockerfile).
 .git
 **/build
 **/node_modules
 **/dist
 **/__pycache__
 **/.venv
+**/.venv-*
+# Offline experiments: venvs, cached embeddings and models (GBs); no image needs them.
+eval
 data_ingestion/data
 frontend
 secrets

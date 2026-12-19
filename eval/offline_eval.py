@@ -74,6 +74,10 @@ MODELS: Dict[str, ModelSpec] = {
     "arctic-m": ModelSpec("snowflake/snowflake-arctic-embed-m", BGE_QUERY),
     "arctic-m-long": ModelSpec("snowflake/snowflake-arctic-embed-m-long", BGE_QUERY),
     "nomic": ModelSpec("nomic-ai/nomic-embed-text-v1.5", "search_query: ", "search_document: "),
+    # Fine-tuned on Gemma-written questions (eval/finetune.py); a local ONNX
+    # directory, loaded by rag_common.embedding.LocalOnnxModel.
+    "arctic-s-ft": ModelSpec(str(Path(__file__).resolve().parent / ".cache" / "models" / "arctic-s-ft"), BGE_QUERY),
+    "arctic-s-onnx": ModelSpec(str(Path(__file__).resolve().parent / ".cache" / "models" / "arctic-s-base"), BGE_QUERY),
     "jina-small": ModelSpec("jinaai/jina-embeddings-v2-small-en"),
     "jina-base": ModelSpec("jinaai/jina-embeddings-v2-base-en"),
     "mxbai-large": ModelSpec(
@@ -184,9 +188,14 @@ _models: Dict[str, object] = {}
 
 def _model(spec: ModelSpec):
     if spec.name not in _models:
-        from fastembed import TextEmbedding
+        from rag_common.embedding import LocalOnnxModel, is_local_model
 
-        _models[spec.name] = TextEmbedding(model_name=spec.name)
+        if is_local_model(spec.name):
+            _models[spec.name] = LocalOnnxModel(spec.name)
+        else:
+            from fastembed import TextEmbedding
+
+            _models[spec.name] = TextEmbedding(model_name=spec.name)
     return _models[spec.name]
 
 
@@ -199,7 +208,11 @@ def embed(spec: ModelSpec, texts: Sequence[str], prefix: str, kind: str) -> np.n
     Large inputs are embedded in parts of EMBED_PART texts, each saved as it
     finishes, so an interrupted run resumes instead of starting over.
     """
-    key = _digest(spec.name, prefix, kind, *texts)
+    version = spec.name
+    onnx = Path(spec.name) / "model.onnx"
+    if onnx.exists():  # a local (fine-tuned) model: retraining invalidates the cache
+        version += f"@{onnx.stat().st_size}:{int(onnx.stat().st_mtime)}"
+    key = _digest(version, prefix, kind, *texts)
     stem = f"{spec.name.replace('/', '__')}-{kind}-{key}"
     path = CACHE / "emb" / f"{stem}.npy"
     if path.exists():

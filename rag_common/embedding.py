@@ -99,8 +99,89 @@ def resolve_providers(device: str, available: Sequence[str]) -> Optional[List[st
     raise ValueError(f"Unknown EMBEDDING_DEVICE={device!r} (expected 'cpu' or 'cuda')")
 
 
+LOCAL_MODEL_CONFIG = "rag_model.json"
+LOCAL_PREFIX = "local:"
+DEFAULT_LOCAL_MODELS_DIR = "/opt/local-models"
+
+
+def resolve_local_model(model_name: str) -> str:
+    """"local:<name>" -> <LOCAL_MODELS_DIR>/<name>; anything else unchanged.
+
+    The same EMBEDDING_MODEL value then names one model everywhere: the
+    gateway image (models baked into /opt/local-models), the ingestion run
+    (models downloaded next to the data) and the answer-cache key.
+    """
+    if model_name.startswith(LOCAL_PREFIX):
+        root = os.getenv("LOCAL_MODELS_DIR", DEFAULT_LOCAL_MODELS_DIR)
+        return os.path.join(root, model_name[len(LOCAL_PREFIX):])
+    return model_name
+
+
+def is_local_model(model_name: str) -> bool:
+    """A directory holding an exported ONNX model (e.g. a fine-tuned one, see
+    eval/finetune.py), directly or as "local:<name>", rather than a fastembed
+    model name. A "local:" name whose files are missing is an error, not a
+    silent fallback to another model."""
+    path = resolve_local_model(model_name)
+    if os.path.isfile(os.path.join(path, "model.onnx")):
+        return True
+    if model_name.startswith(LOCAL_PREFIX):
+        raise FileNotFoundError(f"{model_name}: no model.onnx in {path} (set LOCAL_MODELS_DIR?)")
+    return False
+
+
+class LocalOnnxModel:
+    """An ONNX sentence encoder from a local directory, with the same
+    interface as fastembed.TextEmbedding.embed (fastembed 0.4 cannot load
+    custom models).
+
+    The directory holds model.onnx (inputs input_ids / attention_mask
+    [/ token_type_ids], output last_hidden_state), tokenizer.json and
+    rag_model.json: {"query_prefix": "...", "pooling": "cls" | "mean",
+    "max_length": 512}.
+    """
+
+    def __init__(self, path: str, threads: Optional[int] = None,
+                 providers: Optional[List[str]] = None) -> None:
+        import json
+
+        import onnxruntime
+        from tokenizers import Tokenizer
+
+        with open(os.path.join(path, LOCAL_MODEL_CONFIG)) as f:
+            self.config = json.load(f)
+        self.pooling = self.config.get("pooling", "cls")
+        self.tokenizer = Tokenizer.from_file(os.path.join(path, "tokenizer.json"))
+        self.tokenizer.enable_truncation(max_length=int(self.config.get("max_length", 512)))
+        self.tokenizer.enable_padding(pad_id=self.tokenizer.token_to_id("[PAD]") or 0, pad_token="[PAD]")
+        options = onnxruntime.SessionOptions()
+        if threads:
+            options.intra_op_num_threads = threads
+        self.session = onnxruntime.InferenceSession(
+            os.path.join(path, "model.onnx"), options, providers=providers or ["CPUExecutionProvider"]
+        )
+        self.input_names = {i.name for i in self.session.get_inputs()}
+
+    def embed(self, texts: Sequence[str], batch_size: int = 32) -> Iterable[np.ndarray]:
+        for batch in iter_batches(list(texts), batch_size):
+            encoded = self.tokenizer.encode_batch(list(batch))
+            ids = np.array([e.ids for e in encoded], dtype=np.int64)
+            mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
+            feeds = {"input_ids": ids, "attention_mask": mask}
+            if "token_type_ids" in self.input_names:
+                feeds["token_type_ids"] = np.zeros_like(ids)
+            hidden = self.session.run(None, feeds)[0]  # (batch, tokens, dim)
+            if self.pooling == "mean":
+                m = mask[..., None].astype(np.float32)
+                pooled = (hidden * m).sum(axis=1) / np.maximum(m.sum(axis=1), 1e-9)
+            else:
+                pooled = hidden[:, 0]
+            yield from _normalise(pooled)
+
+
 class Embedder:
-    """Thin wrapper around fastembed.TextEmbedding returning unit vectors."""
+    """Thin wrapper around fastembed.TextEmbedding (or LocalOnnxModel for a
+    model directory) returning unit vectors."""
 
     def __init__(
         self,
@@ -119,9 +200,13 @@ class Embedder:
             threads = int(os.environ["EMBEDDING_THREADS"])
         self.device = (device or os.getenv("EMBEDDING_DEVICE", "cpu")).lower()
         providers = resolve_providers(self.device, onnxruntime.get_available_providers())
-        self._model = TextEmbedding(
-            model_name=self.model_name, cache_dir=cache_dir, threads=threads, providers=providers
-        )
+        if is_local_model(self.model_name):
+            self._model = LocalOnnxModel(resolve_local_model(self.model_name), threads=threads, providers=providers)
+            self.query_prefix = self._model.config.get("query_prefix", "")
+        else:
+            self._model = TextEmbedding(
+                model_name=self.model_name, cache_dir=cache_dir, threads=threads, providers=providers
+            )
 
     @property
     def dim(self) -> int:
