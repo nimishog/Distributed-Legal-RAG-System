@@ -12,6 +12,7 @@ step names the commit and the doc that holds the details and raw numbers.
 | Out-of-scope questions | "Insufficient context" | general answer, labelled as such |
 | Tokens per answer | ~3,000 | ~1,500 |
 | LLM spend | uncapped | ≤ $1/month, enforced; 6/h and 15/day per user |
+| Answers cut off at the length limit | stopped mid-sentence, silently | labelled "Answer cut short" |
 
 ## 1. Single server (Oct 2026)
 
@@ -181,6 +182,23 @@ as output (`ce51392`).
 Prices are Gemini 3.8 Flash's 2027 standard rates, so the cap still holds
 when the introductory pricing ends on 1 January.
 
+## 11. Saying when an answer is incomplete (19 Dec)
+
+A friend testing the demo asked it to build a game, and the answer stopped
+mid-program with no explanation. Reproduced on prod: answers are capped at
+500 output tokens (thinking included), and long code reaches the cap.
+Raising the cap would make every long answer cost more, so the cap stays
+and the app now says when it was hit (`0b339b7`):
+- the gateway returns `truncated: true` when the model's `finish_reason` is
+  `length`, for streamed and regular answers, and the answer cache keeps the
+  flag;
+- the chat UI ends such answers with an amber "Answer cut short" note;
+- the cache version was bumped, so old cached answers without the flag are
+  not served.
+
+In the same change, the retry button's countdown for usage limits switched
+from seconds to readable units ("1 h 20 min", "2 days 5 h").
+
 ## Lessons
 
 - **Measure the real limit.** The first AWS bottleneck was a per-second
@@ -195,6 +213,9 @@ when the introductory pricing ends on 1 January.
 - **The LLM provider is part of the capacity plan.** Retrieval scales to
   2,000 req/s; answers are bounded by the provider's tokens-per-minute
   quota, and a billing problem on its account took answers down twice.
+- **A silent failure is worse than a visible one.** Truncated answers looked
+  like a broken app; one flag and a note made the same limit
+  understandable.
 - **Put a hard cap on anything public that costs per call.** Rate limits
   slow abuse; only a spend budget enforced before each call bounds the
   bill.
