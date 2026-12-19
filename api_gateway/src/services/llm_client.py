@@ -209,10 +209,19 @@ def provider_extra_body(model: str, base_url: str) -> Optional[dict]:
     the answer text as a <thought> block, which also used up the whole token
     budget before the answer started (tested 2026-12-10). thinking_level
     "minimal" turns that off; thinking_budget and reasoning_effort are
-    rejected for Gemma ("not supported for this model").
+    rejected for Gemma ("not supported for this model"). Gemini models get
+    "low" (see below).
     """
-    if model.lower().startswith("gemma") and "generativelanguage.googleapis.com" in (base_url or ""):
+    if "generativelanguage.googleapis.com" not in (base_url or ""):
+        return None
+    name = model.lower()
+    if name.startswith("gemma"):
         return {"extra_body": {"google": {"thinking_config": {"thinking_level": "minimal"}}}}
+    if name.startswith("gemini"):
+        # Gemini 3.x Flash thinks by default (~4 s and ~600 hidden tokens for a
+        # one-line answer) and rejects "minimal"; "low" answered in ~1.6 s
+        # (tested 2026-12-19 on gemini-3.8-flash).
+        return {"extra_body": {"google": {"thinking_config": {"thinking_level": "low"}}}}
     return None
 
 

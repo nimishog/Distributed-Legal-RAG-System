@@ -147,7 +147,7 @@ export function useConversations(onReachedBackend) {
 
       try {
         await streamAsk(
-          { question, top_k: 10, include_citations: true, history },
+          { question, top_k: 6, include_citations: true, history },
           {
             signal: controller.signal,
             onEvent: (event, data) => {

@@ -89,6 +89,15 @@ def test_gemma_on_gemini_api_requests_minimal_thinking():
     assert provider_extra_body("gemma-4-26b-a4b-it", "http://localhost:11434/v1") is None
 
 
+def test_gemini_on_gemini_api_requests_low_thinking():
+    # Gemini 3.x rejects "minimal"; "low" keeps answers fast.
+    from src.services.llm_client import provider_extra_body
+
+    extra = provider_extra_body("gemini-3.8-flash", GEMINI_OPENAI_URL)
+    assert extra == {"extra_body": {"google": {"thinking_config": {"thinking_level": "low"}}}}
+    assert provider_extra_body("gemini-3.8-flash", "") is None
+
+
 def test_reasoning_blocks_are_removed_from_answers():
     from src.services.llm_client import strip_reasoning
 

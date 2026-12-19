@@ -26,10 +26,11 @@ class ChatTurn(BaseModel):
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
-    # Passages given to the LLM. 10, not 5: on legal-rag-bench the right
-    # passage is in the top 10 for 0.48 of questions vs 0.42 in the top 5
-    # (docs/RETRIEVAL_EXPERIMENTS.md), for ~1.5k more prompt tokens.
-    top_k: int = Field(default=10, ge=1, le=20)
+    # Passages given to the LLM. 6: with the fine-tuned model and HyDE the
+    # right passage is in the top 5 for 0.72 of benchmark questions and the
+    # top 10 for 0.79 (docs/RETRIEVAL_EXPERIMENTS.md); each passage costs
+    # ~250 prompt tokens against the provider's tokens-per-minute quota.
+    top_k: int = Field(default=6, ge=1, le=20)
     include_citations: bool = Field(default=True)
     # Earlier turns of this conversation, oldest first. Lets follow-ups such
     # as "what about the second element?" be understood. Only the most recent
