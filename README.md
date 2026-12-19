@@ -242,6 +242,7 @@ make serverless-health
 | `POST /api/ask` | Question → cited answer, as one JSON response |
 | `POST /api/ask/stream` | Same answer as Server-Sent Events: live progress, then the text as it is generated (used by the chat UI) |
 | `POST /api/search` | Retrieval only: ranked passages, no LLM (used by the benchmarks) |
+| `GET /api/quota` | The caller's remaining new questions (hour and day) and whether today's LLM budget is open; read-only, counts nothing |
 | `GET /health`, `/ready`, `/metrics` | Health, readiness, Prometheus metrics |
 
 `/api/ask/stream` sends these events, in order:

@@ -11,7 +11,7 @@ step names the commit and the doc that holds the details and raw numbers.
 | Retrieval recall@5 | 0.33 | 0.72 |
 | Out-of-scope questions | "Insufficient context" | general answer, labelled as such |
 | Tokens per answer | ~3,000 | ~1,500 |
-| LLM spend | uncapped | ≤ $1/month, enforced; 6/h and 15/day per user |
+| LLM spend | uncapped | ≤ $1/month, enforced and tested on real DynamoDB; 6/h and 15/day per user |
 | Answers cut off at the length limit | stopped mid-sentence, silently | labelled "Answer cut short" |
 
 ## 1. Single server (Oct 2026)
@@ -198,6 +198,26 @@ and the app now says when it was hit (`0b339b7`):
 
 In the same change, the retry button's countdown for usage limits switched
 from seconds to readable units ("1 h 20 min", "2 days 5 h").
+
+## 12. Testing the cap until it holds (19 Dec)
+
+Unit tests passed, but the cap had never met real DynamoDB or a real failure.
+Checking it found two problems and ruled out two more (`7ad9f13`, `1556048`):
+
+- **Refused questions used up the allowance.** A visitor's hour and day
+  counters were taken before the shared budget was checked, so on a day with
+  the budget spent, every retry burned one of their questions. Counters taken
+  before a later refusal are now rolled back; verified live (three refused
+  questions, counters unchanged).
+- **Counters unreachable meant a 500.** The limiter now fails closed: a 503
+  with Retry-After and no LLM call; cached answers keep working.
+- **Concurrency against the real table:** 60 parallel requests on a $0.10 day
+  allowed exactly 10; 25 from one visitor allowed exactly 6. The tests run
+  in their own namespace and clean up after themselves.
+- **Ruled out:** a forged `X-Forwarded-For` or request-context header does
+  not change a visitor's identity, and streamed answers do report token
+  usage, so the main chat path is charged.
+- `GET /api/quota` reports a visitor's remaining questions without using any.
 
 ## Lessons
 
