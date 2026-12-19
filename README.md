@@ -30,19 +30,19 @@ How it got here (problems, measurements and fixes, step by step):
 
 ## Screenshots
 
-An answered question, with numbered citations to the retrieved Charge Book
-passages and the per-request timings (search 5 ms, answer generation 4.3 s):
+An answered question, with numbered citations to the six retrieved Charge
+Book passages and their similarity scores:
 
-![Chat: the elements of theft, with five cited sources](docs/images/chat-answer.png)
+![Chat: the elements of theft, with six cited sources](docs/images/chat-answer.png)
 
 The landing page:
 
 ![Juris Core landing page](docs/images/landing.png)
 
-Captured from the local stack on 2026-12-12 (full corpus, base
-snowflake-arctic-embed-s, answers from Gemma 4 via the Gemini API) with
-`scripts/take_screenshots.py`; prod now uses the fine-tuned model, HyDE and
-Gemini 3.8 Flash.
+Captured from the production site on 2026-12-19 (fine-tuned
+snowflake-arctic-embed-s, HyDE, answers from Gemini 3.8 Flash) with
+`FRONTEND_URL=https://distributed-legal-rag.vercel.app python scripts/take_screenshots.py --only chat`
+(and `--only landing`).
 
 ---
 
