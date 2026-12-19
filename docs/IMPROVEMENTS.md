@@ -11,6 +11,7 @@ step names the commit and the doc that holds the details and raw numbers.
 | Retrieval recall@5 | 0.33 | 0.72 |
 | Out-of-scope questions | "Insufficient context" | general answer, labelled as such |
 | Tokens per answer | ~3,000 | ~1,500 |
+| LLM spend | uncapped | ≤ $1/month, enforced; 6/h and 15/day per user |
 
 ## 1. Single server (Oct 2026)
 
@@ -158,6 +159,28 @@ Details: [RETRIEVAL_EXPERIMENTS.md](RETRIEVAL_EXPERIMENTS.md), round 2.
   and runs on Gemini 3.8 Flash with thinking set to low. A new question
   takes ~6–7 s; repeats come from the cache.
 
+## 10. A hard cap on LLM spend (19 Dec)
+
+The demo is public and unauthenticated, so anyone could run up the LLM bill.
+The gateway now prices every LLM call's tokens: the follow-up rewrite,
+HyDE, the answer, retries and streamed answers, with thinking tokens billed
+as output (`ce51392`).
+
+- **Global cap:** before a new question reaches the LLM, it reserves $0.01
+  against the day's ($0.10) and month's ($1.00) spend. The reservation is a
+  conditional DynamoDB write, so concurrent requests cannot overshoot. It is
+  then settled at the real cost (measured: ~$0.0055).
+- **Per-user limits:** 6 new questions an hour and 15 a day, keyed by a
+  salted hash of the IP that AWS records for the request. The
+  `X-Forwarded-For` header is not used, because any client can forge it;
+  checked on prod.
+- **What stays free:** cached answers and search-only requests never count.
+  Over a limit, users get a 429 that says which limit applies and when it
+  resets.
+
+Prices are Gemini 3.8 Flash's 2027 standard rates, so the cap still holds
+when the introductory pricing ends on 1 January.
+
 ## Lessons
 
 - **Measure the real limit.** The first AWS bottleneck was a per-second
@@ -172,3 +195,6 @@ Details: [RETRIEVAL_EXPERIMENTS.md](RETRIEVAL_EXPERIMENTS.md), round 2.
 - **The LLM provider is part of the capacity plan.** Retrieval scales to
   2,000 req/s; answers are bounded by the provider's tokens-per-minute
   quota, and a billing problem on its account took answers down twice.
+- **Put a hard cap on anything public that costs per call.** Rate limits
+  slow abuse; only a spend budget enforced before each call bounds the
+  bill.

@@ -54,6 +54,7 @@ Gemini 3.8 Flash.
 React SPA (Vercel) ──HTTPS──▶ Lambda Function URL (CORS, reserved-concurrency cap → 429)
   gateway Lambda  — FastAPI via Lambda Web Adapter
     answer cache (LRU → DynamoDB, TTL)  ── hit ──▶ response
+    usage limits: 6/h and 15/day per user, LLM spend ≤ $1/month ── over ──▶ 429
     HyDE: the LLM writes a hypothetical answering passage (/api/ask only)
     ONNX embedding of question + passage: snowflake-arctic-embed-s
       fine-tuned on the corpus (384-d, local:arctic-s-ft-v1)
@@ -260,6 +261,16 @@ any answer that cites no passage). The chat UI ends such answers with a
 blue "Outside the Charge Book" note: a general answer from the model,
 uncited and unverified.
 
+**Usage limits (public demo).** A question that misses the answer cache
+counts against its user's limits (6 per hour, 15 per day, by IP) and the
+LLM budget ($0.10 a day, $1.00 a month). Every LLM call's tokens are priced
+and charged to the budget, with the cost of each question reserved before
+any call, so concurrent requests cannot overshoot it. Over a limit,
+`/api/ask` returns **429** with `Retry-After` and a message saying which
+limit applies (the stream sends an `error` event). Cached answers and
+`/api/search` are free and never limited. A new question costs about
+$0.0055 at Gemini 3.8 Flash's 2027 prices: roughly 180 a month.
+
 **Follow-up questions.** Both `/api/ask` endpoints accept the earlier turns:
 `{"question": "...", "history": [{"question": "...", "answer": "..."}]}` (the
 chat UI sends them; the gateway uses the last 4). A follow-up is first
@@ -392,7 +403,8 @@ Covered in [docs/AWS_SERVERLESS.md](docs/AWS_SERVERLESS.md):
 | Scenario | Cost |
 |----------|------|
 | Idle | **$0 compute.** Storage (S3, DynamoDB, ECR, 7-day logs) ≈ $1–3/yr |
-| Low traffic (≤ ~200k questions/month) | Within the Lambda always-free tier → ≈ $5–20/yr, plus LLM API usage (Gemini API in prod: two calls per new question, HyDE + answer) |
+| Low traffic (≤ ~200k questions/month) | Within the Lambda always-free tier → ≈ $5–20/yr |
+| LLM (Gemini API) | **≤ $1/month**, enforced by the gateway's spend cap (~$0.0055 per new question; cached answers are free) |
 | One 15-minute 2,000 req/s load test (mock LLM) | ≈ $5 |
 | One measured 19-minute 2,000 req/s run (1.6M requests) | ≈ $4–5 `fanout`, ≈ $3–4 `merged` (fewer invocations) |
 | The 2026-12-15 1,500 req/s run (1.2M requests, ~775k served) | ≈ $2–3 (throttled requests are not billed) |

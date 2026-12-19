@@ -49,8 +49,9 @@ That is retrieval. A full answer (`/api/ask`) holds its gateway instance for
 the LLM calls too (HyDE + answer, ~6 s with Gemini 3.8 Flash), and the LLM
 provider's per-minute quota caps it far below 2,000 req/s: on 2026-12-19 the
 account's Gemini tier allowed Gemma 4 16,000 input tokens per minute (~1.5k
-tokens per answer with 6 passages). Repeated questions are served from the
-answer cache without an LLM call.
+tokens per answer with 6 passages). The gateway's spend cap (below) bounds
+it further: $0.10 a day, about 18 new questions. Repeated questions are
+served from the answer cache without an LLM call.
 
 Back-pressure comes from Lambda concurrency: the account quota, and
 optionally `GatewayReservedConcurrency`. Requests above the limit get
@@ -116,12 +117,14 @@ capacity for the gateway and also caps it. AWS rejects a reservation that
 would leave the rest of the account under its unreserved minimum, so a
 reservation only works when `limit − reservation ≥ 100`.
 
-The prod deploy reserves **10** by default: the Function URL is public, and
-the cap bounds how many questions can reach the LLM provider at once. That needs a
-quota of at least 110. On a smaller quota, set the repository variable
-`PROD_GATEWAY_CONCURRENCY` to `0` (no reservation; the account quota is then
-the only cap). The loadtest stack defaults to no reservation. Either way, also
-set a monthly spending limit with the LLM provider.
+Without the repository variable `PROD_GATEWAY_CONCURRENCY`, the prod deploy
+reserves **10**, which bounds how many questions can reach the LLM at once
+and needs a quota of at least 110. This deployment sets it to `0` (no
+reservation: the account quota is the only concurrency cap), a choice made
+when the quota was 10. LLM spend is bounded by the gateway's spend cap (see
+"Cost guardrails"), and the loadtest stack defaults to no reservation. As a
+backstop, also set a spending limit with the LLM provider: the offline
+experiments in `eval/` use the same key and are not covered by the cap.
 
 ## One-time setup
 
@@ -252,10 +255,13 @@ Check Cost Explorer the next day.
   conditional DynamoDB write, then settles at the real cost. Over a cap:
   HTTP 429 until the next UTC day or month; cached answers and search still
   work. Change the caps with the `LlmBudgetMonthlyUsd` / `LlmBudgetDailyUsd`
-  stack parameters. At ~$0.008 per new question (2027 prices), $1 is ~120
-  new questions a month.
+  stack parameters. Measured: ~$0.0055 per new question (2027 prices), so
+  $1 is ~180 new questions a month.
 * **Per-user limits:** 6 new questions per hour and 15 per day per client IP
-  (salted hash, from the Lambda request context).
+  (salted hash, from the Lambda request context). Users behind one public IP
+  (an office or campus network) share these limits, and changing IP resets
+  them. They are fair-use limits, not authentication; the spend cap is the
+  hard guarantee.
 * **Budget alert:** sends email at 80 % of actual spend and 100 % of
   forecast. Created by the prod stack when `BUDGET_EMAIL` is set.
 * **Kill switch:** throttles all traffic instantly. Undo by redeploying.
