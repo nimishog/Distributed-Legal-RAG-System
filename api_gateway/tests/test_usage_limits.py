@@ -163,3 +163,42 @@ async def test_stream_reports_the_limit_as_an_error_event(async_client):
     r = await async_client.post("/api/ask/stream", json={"question": "What is fraud?"})
     body = r.text
     assert "event: error" in body and '"status":429' in body and '"retry_after":' in body
+
+
+@pytest.mark.asyncio
+async def test_status_reports_remaining_without_spending():
+    lim = limiter(user_per_hour=3, user_per_day=5, budget_day_usd=1.0)
+    await lim.reserve("u")
+    s1 = await lim.status("u")
+    s2 = await lim.status("u")
+    assert s1 == s2  # reading does not count
+    assert s1["hour"] == {"limit": 3, "used": 1, "resets_in": 3600}
+    assert s1["day"]["used"] == 1 and s1["budget_open"] is True
+    assert (await lim.status("other"))["hour"]["used"] == 0
+
+
+@pytest.mark.asyncio
+async def test_quota_endpoint(async_client):
+    # This module's limiter allows 1 new question an hour.
+    before = (await async_client.get("/api/quota")).json()
+    assert before["enabled"] is True and before["hour"]["limit"] == 1 and before["hour"]["used"] == 0
+    await async_client.post("/api/ask", json={"question": "What is theft?"})
+    after = (await async_client.get("/api/quota")).json()
+    assert after["hour"]["used"] == 1 and after["budget_open"] is True
+
+
+@pytest.mark.asyncio
+async def test_status_with_dynamodb_reads_counters():
+    fake = FakeDynamo()
+
+    def get_item(**kw):
+        pk = kw["Key"]["pk"]["S"]
+        f = kw["ExpressionAttributeNames"]["#f"]
+        v = fake.items.get((pk, f))
+        return {"Item": {f: {"N": str(v)}}} if v is not None else {}
+
+    fake.get_item = get_item
+    lim = limiter(table_name="t", dynamodb_client=fake, user_per_hour=5, budget_day_usd=1.0)
+    await lim.reserve("u")
+    await lim.reserve("u")
+    assert (await lim.status("u"))["hour"]["used"] == 2

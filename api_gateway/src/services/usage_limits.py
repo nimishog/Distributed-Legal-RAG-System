@@ -248,6 +248,38 @@ class UsageLimiter:
             )
         return Reservation(reserved_micro=est, day_key=day, month_key=month)
 
+    async def _get(self, pk: str, field_name: str) -> int:
+        if not self.table_name:
+            async with self._lock:
+                return self._memory.get(f"{pk}|{field_name}", 0)
+
+        def call() -> int:
+            item = self._dynamo().get_item(
+                TableName=self.table_name, Key={"pk": {"S": pk}}, ProjectionExpression="#f",
+                ExpressionAttributeNames={"#f": field_name},
+            ).get("Item") or {}
+            return int(item.get(field_name, {}).get("N", "0"))
+
+        return await asyncio.to_thread(call)
+
+    async def status(self, user: str) -> dict:
+        """This user's new-question allowance, without spending any of it.
+        Lets the UI show "4 of 6 left this hour" before the limit is hit."""
+        if not self.enabled:
+            return {"enabled": False}
+        w = _windows(self._clock())
+        out = {"enabled": True}
+        for kind, limit in (("hour", self.user_per_hour), ("day", self.user_per_day)):
+            window, left = w[kind]
+            used = await self._get(self._pk("user", user, kind, window), "n")
+            out[kind] = {"limit": limit, "used": min(used, limit), "resets_in": left}
+        day, day_left = w["day"]
+        spent = await self._get(self._pk("spend", "day", day), "micro")
+        # Whether today's shared budget can take another question.
+        out["budget_open"] = spent + self.estimate_micro <= self.budget_day_micro
+        out["budget_resets_in"] = day_left
+        return out
+
     async def settle(self, reservation: Optional[Reservation], usage: List[Tuple[int, int]]) -> float:
         """Replace the reservation with the real cost. Returns that cost in USD."""
         if reservation is None or reservation.settled:

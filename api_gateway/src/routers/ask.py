@@ -385,6 +385,18 @@ def _search_backend_error(e: Exception) -> HTTPException:
     return _error(500, "Internal server error", "internal_error")
 
 
+@router.get("/quota")
+async def quota(request: Request, limiter: UsageLimiter = Depends(get_usage_limiter)):
+    """The caller's remaining new questions (hour and day) and whether the
+    shared daily LLM budget is open. Read-only: costs nothing, counts nothing."""
+    host = request.client.host if request.client else ""
+    try:
+        return await limiter.status(client_id(request.headers, host, limiter.salt))
+    except Exception as e:  # never break the UI over a counter
+        logger.warning(f"Quota status failed: {e}")
+        return {"enabled": False}
+
+
 @router.post("/search", response_model=SearchResponse)
 async def search(
     search_request: SearchRequest,
